@@ -8,7 +8,7 @@ type DutyStatus='fulfilled'|'unfulfilled'|'not_applicable'|'unknown';
 type Duty={key:string;reason:string;status:DutyStatus};
 type Review={
  duty_items:Duty[];duties_complete:boolean;strategy:number|null;strategy_reason:string|null;
- debrief:number|null;debrief_reason:string|null;debrief_id:string|null;debrief_revision:string|null;
+ debrief:number|null;debrief_reason:string|null;debrief_id:string|null;debrief_revision:string|null;reviewed_at:string|null;
 };
 type Preview={
  total:number|null;strategy:number|null;debrief:number|null;
@@ -21,7 +21,7 @@ const statuses:{value:DutyStatus;label:string}[]=[
  {value:'unfulfilled',label:'Не исполнено'}, {value:'not_applicable',label:'Не применимо'}
 ];
 const inputScore=(s:string)=>s.trim()===''?null:parseTeacherGradeInput(s);
-const validScore=(s:string)=>s.trim()===''||(inputScore(s)!==null&&inputScore(s)!<=1);
+const validScore=(s:string)=>{const n=inputScore(s);return s.trim()===''||(n!==null&&n<=1);};
 const component=(n:number|null,weight:number)=>n===null?'Не определено':formatGradeScore(n*weight)+' / '+formatGradeScore(weight);
 
 export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
@@ -77,12 +77,11 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
     p_strategy:inputScore(strategy),p_strategy_reason:strategyReason.trim()||null,
     p_debrief:ds,p_debrief_reason:debriefReason.trim()||null,
     p_debrief_id:ds===null?null:data.debrief_source?.id,
-    p_debrief_revision:ds===null?null:data.debrief_source?.revision
+    p_debrief_revision:ds===null?null:data.debrief_source?.revision,
+    p_expected_reviewed_at:data.review.reviewed_at
    });
    if(r.error){setMessage(r.error.message);return;}
-   const fresh=await supabase.rpc('get_vsn2_review',{p_assessment_id:assessmentId});
-   if(fresh.error){setMessage('Проверка сохранена, но расчёт не обновлён: '+fresh.error.message);return;}
-   apply(fresh.data as Preview|null);setMessage('Проверка сохранена. Ведомость не изменена.');
+   apply(r.data as Preview|null);setMessage('Проверка сохранена. Ведомость не изменена.');
   }catch{setMessage('Не удалось завершить запрос. Проверьте сохранённые данные перед повтором.');}
   finally{setBusy(false);}
  }
