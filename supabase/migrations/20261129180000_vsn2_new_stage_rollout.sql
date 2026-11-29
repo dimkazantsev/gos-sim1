@@ -1,15 +1,53 @@
--- New stages only: deployment of this migration is the activation boundary.
--- Never backfill earlier stages or change previously confirmed grades.
-create table private.vsn2_rollout (singleton boolean primary key default true check (singleton), activated_at timestamptz not null);
+-- Stage the server contract without changing the scoring policy.
+-- Activate prospectively only after application and database verification.
+create table private.vsn2_rollout (singleton boolean primary key default true check (singleton), activated_at timestamptz);
 revoke all on private.vsn2_rollout from public,anon,authenticated;
 alter table private.vsn2_rollout enable row level security;
-insert into private.vsn2_rollout(singleton,activated_at) values(true,clock_timestamp());
+insert into private.vsn2_rollout(singleton,activated_at) values(true,null);
+
+-- A stage's formula is immutable across reopen/close operations. Do not infer
+-- a version from mutable opened_at after the stage has first been observed.
+create table private.vsn2_stage_versions (
+ game_id uuid not null references public.games(id) on delete cascade,
+ stage_no integer not null check(stage_no between 1 and 16),
+ formula_version smallint not null check(formula_version in (1,2)),
+ pinned_at timestamptz not null default clock_timestamp(),
+ primary key(game_id,stage_no)
+);
+alter table private.vsn2_stage_versions enable row level security;
+revoke all on private.vsn2_stage_versions from public,anon,authenticated;
+
+-- Pin existing stages before creating the trigger; the migration transaction
+-- prevents a concurrent stage transition from slipping through the baseline.
+lock table public.game_stages in share row exclusive mode;
+insert into private.vsn2_stage_versions(game_id,stage_no,formula_version)
+select s.game_id,s.stage_no,1 from public.game_stages s
+where s.opened_at is not null or s.completed_at is not null
+ or exists(select 1 from public.stage_assessments a where a.game_id=s.game_id and a.stage_no=s.stage_no)
+on conflict do nothing;
+
+create function private.vsn2_pin_stage_version()
+returns trigger language plpgsql security definer set search_path=pg_catalog,public,private,pg_temp
+as $pin$
+begin
+ if new.stage_no between 1 and 16 and new.opened_at is not null and new.status in ('open','completed') then
+   insert into private.vsn2_stage_versions(game_id,stage_no,formula_version)
+   select new.game_id,new.stage_no,case when r.activated_at is not null and new.opened_at>=r.activated_at then 2 else 1 end
+   from private.vsn2_rollout r
+   on conflict(game_id,stage_no) do nothing;
+ end if;
+ return new;
+end
+$pin$;
+revoke all on function private.vsn2_pin_stage_version() from public,anon,authenticated;
+create trigger vsn2_pin_stage_version after insert or update of status,opened_at on public.game_stages
+for each row execute function private.vsn2_pin_stage_version();
 
 create function private.vsn2_stage_is_active(p_game uuid,p_stage integer)
 returns boolean language sql stable set search_path=pg_catalog,public,private,pg_temp
 as $active$
- select exists(select 1 from public.game_stages s cross join private.vsn2_rollout r
- where s.game_id=p_game and s.stage_no=p_stage and s.opened_at>=r.activated_at
+ select exists(select 1 from public.game_stages s join private.vsn2_stage_versions v using(game_id,stage_no)
+ where s.game_id=p_game and s.stage_no=p_stage and v.formula_version=2
  and s.status in ('open','completed'))
 $active$;
 revoke all on function private.vsn2_stage_is_active(uuid,integer) from public,anon,authenticated;
