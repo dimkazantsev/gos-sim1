@@ -9,6 +9,7 @@ import {currentStageRoleTitle} from './stageRoles';
 import StyledSelect from '../ui/StyledSelect';
 import ScoreFormula from './ScoreFormula';
 import BlitzKnowledgeScore from './BlitzKnowledgeScore';
+import Vsn2ReviewPanel from './Vsn2ReviewPanel';
 import {ChevronDown} from 'lucide-react';
 import {formatGradeScore,parseTeacherGradeInput} from '@/lib/gradeScore';
 import {assessmentRationaleParagraphs,assessmentRationaleSections,assessmentRationaleDetail,assessmentDisplaySentence,assessmentRunLabel} from './assessmentPresentation';
@@ -460,6 +461,7 @@ function AssessmentModal(p:any){
    <div className="gradeEvidenceHead"><div><small>ЛИЧНЫЙ АНАЛИЗ</small><h3>Анализ этапа студента</h3></div></div>
    {loading?<p>Загрузка анализа…</p>:selectedDebrief?<p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{selectedDebrief}</p>:<p>Анализ этапа ещё не отправлен.</p>}
   </section>}
+  {teacher&&a?.status==='draft'&&<Vsn2ReviewPanel key={a.id} assessmentId={a.id}/>}
   {canSeeEvidence&&<section className="gradeEvidence"><div className="gradeEvidenceHead"><div><small>ДОКАЗАТЕЛЬСТВА</small><h3>Все зафиксированные действия на этапе</h3></div></div>{loading?<div className="emptyState">Собираю данные…</div>:evidence?<Evidence evidence={evidence}/>:<div className="emptyState">Доказательства ещё не загружены.</div>}</section>}
   {!canSeeEvidence&&<div className="gradePrivacy">Подробные тексты и действия доступны только самому студенту и преподавателю.</div>}
  </article></div>;
