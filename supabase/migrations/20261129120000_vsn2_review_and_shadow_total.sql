@@ -6,6 +6,7 @@ create table private.vsn2_reviews (
   reviewer_id uuid not null,
   duty_items jsonb not null check (jsonb_typeof(duty_items)='array' and jsonb_array_length(duty_items)<=200),
   duties_complete boolean not null default false,
+  applicability jsonb not null default '{}'::jsonb check (jsonb_typeof(applicability)='object'),
   strategy numeric(3,2) check (strategy between 0 and 1),
   strategy_reason text check (char_length(strategy_reason)<=2000),
   debrief numeric(3,2) check (debrief between 0 and 1),
@@ -34,6 +35,27 @@ as $$
 $$;
 revoke all on function private.vsn2_total(numeric,numeric,numeric,numeric,numeric,numeric) from public, anon, authenticated;
 
+-- Proposed method only. Not used by legacy calculator or finalization.
+create function private.vsn2_proposed_normalized_total(
+ p_case numeric,p_duty numeric,p_correct numeric,p_coverage numeric,
+ p_strategy numeric,p_debrief numeric,p_case_na boolean,p_duty_na boolean,p_quiz_na boolean
+) returns numeric language sql immutable set search_path = pg_catalog
+as $normalize$
+select case when
+  p_strategy between 0 and 1 and p_debrief between 0 and 1
+  and ((p_case_na and p_case is null) or (not p_case_na and p_case between 0 and 1))
+  and ((p_duty_na and p_duty is null) or (not p_duty_na and p_duty between 0 and 1))
+  and ((p_quiz_na and p_correct is null and p_coverage is null)
+    or (not p_quiz_na and p_correct between 0 and 1 and p_coverage between 0 and 1 and p_correct<=p_coverage))
+then round((0.30*coalesce(p_case,0)+0.30*coalesce(p_duty,0)
+  +0.30*coalesce(p_correct,0)+0.10*coalesce(p_coverage,0))/
+  nullif((case when p_case_na then 0 else 0.30 end)
+        +(case when p_duty_na then 0 else 0.30 end)
+        +(case when p_quiz_na then 0 else 0.40 end),0)
+  +p_strategy+p_debrief,2) else null end
+$normalize$;
+revoke all on function private.vsn2_proposed_normalized_total(numeric,numeric,numeric,numeric,numeric,numeric,boolean,boolean,boolean) from public,anon,authenticated;
+
 -- Use explicit stage window and existing indexed evidence sources.
 -- Teacher-confirmed duties are additive to historical eligible votes, not a replacement.
 create function private.vsn2_review_preview(p_assessment_id uuid)
@@ -50,7 +72,7 @@ with a as (
   and s.status in ('open','completed') and s.opened_at is not null
   and m.kind='student' and m.roster_archived_at is null
 ), raw as (
-  select a.*,r.duties_complete,r.strategy,r.debrief,r.debrief_id,r.debrief_revision,
+  select a.*,r.duties_complete,r.applicability,r.strategy,r.debrief,r.debrief_id,r.debrief_revision,
     private.vsn2_case_preview(a.game_id,a.user_id,a.stage_no,a.end_at) cases,
     v.due,v.done,q.total,q.correct,q.answered,d.known_due,d.known_done,d.unknown_count,
     exists(select 1 from public.stage_debriefs z where z.id=r.debrief_id
@@ -97,6 +119,15 @@ select jsonb_build_object('version',2,'mode','shadow','cases',cases,
   'ratios',jsonb_build_object('cases',case_ratio,'duties',duty_ratio,
     'quiz_correct',correct_ratio,'quiz_coverage',coverage_ratio),
   'strategy',strategy,'debrief',debrief_score,
+  'applicability_options',jsonb_build_object(
+    'cases',case_ratio is null,
+    'duties',coalesce(duties_complete and unknown_count=0 and due+known_due=0,false),
+    'quiz',total=0),
+  'proposed_total',private.vsn2_proposed_normalized_total(case_ratio,duty_ratio,correct_ratio,coverage_ratio,
+    strategy,debrief_score,
+    coalesce(applicability->>'cases'='true' and case_ratio is null,false),
+    coalesce(applicability->>'duties'='true' and duties_complete and unknown_count=0 and due+known_due=0,false),
+    coalesce(applicability->>'quiz'='true' and total=0,false)),
   'total',private.vsn2_total(case_ratio,duty_ratio,correct_ratio,coverage_ratio,strategy,debrief_score))
 from components
 $$;
@@ -185,7 +216,7 @@ begin
   select * into r from private.vsn2_reviews where assessment_id=a.id;
   return result || jsonb_build_object('personal_evidence',(select private.vsn2_personal_evidence(a.game_id,a.user_id,a.stage_no,w.start_at,w.end_at) from private.vsn_stage_window(a.game_id,a.stage_no) w),'review',jsonb_build_object(
     'duty_items',coalesce(r.duty_items,'[]'::jsonb),
-    'duties_complete',coalesce(r.duties_complete,false),
+    'duties_complete',coalesce(r.duties_complete,false),'applicability',coalesce(r.applicability,'{}'::jsonb),
     'strategy',r.strategy,'strategy_reason',r.strategy_reason,
     'debrief',r.debrief,'debrief_reason',r.debrief_reason,
     'debrief_id',r.debrief_id,'debrief_revision',r.debrief_revision,'reviewed_at',r.reviewed_at
@@ -202,12 +233,12 @@ create function public.save_vsn2_review(
   p_assessment_id uuid, p_duty_items jsonb, p_duties_complete boolean,
   p_strategy numeric, p_strategy_reason text,
   p_debrief numeric, p_debrief_reason text, p_debrief_id uuid,
-  p_debrief_revision timestamptz, p_expected_reviewed_at timestamptz
+  p_debrief_revision timestamptz, p_expected_reviewed_at timestamptz, p_applicability jsonb
 ) returns jsonb language plpgsql security definer
 set search_path = pg_catalog, public, private, pg_temp
 as $function$
 declare a public.stage_assessments%rowtype; uid uuid := auth.uid();
-  s public.game_stages%rowtype; d public.stage_debriefs%rowtype; previous_review timestamptz;
+  s public.game_stages%rowtype; d public.stage_debriefs%rowtype; previous_review timestamptz; preview jsonb;
 begin
   if uid is null then raise exception 'Требуется авторизация' using errcode='42501'; end if;
   select * into a from public.stage_assessments where id=p_assessment_id;
@@ -243,6 +274,15 @@ begin
     or (select count(*) from jsonb_array_elements(p_duty_items))
        <> (select count(distinct lower(trim(x->>'key'))) from jsonb_array_elements(p_duty_items) x)
     then raise exception 'Обязанности должны иметь уникальное доказательство и статус'; end if;
+  if p_applicability is null or jsonb_typeof(p_applicability)<>'object' or pg_column_size(p_applicability)>8192 then
+    raise exception 'Некорректная применимость';
+  end if;
+  if exists(select 1 from jsonb_each(p_applicability) e where e.key not in ('cases','duties','quiz','reason')
+    or (e.key in ('cases','duties','quiz') and jsonb_typeof(e.value)<>'boolean')
+    or (e.key='reason' and jsonb_typeof(e.value)<>'string'))
+    or (coalesce(p_applicability->>'cases'='true',false) or coalesce(p_applicability->>'duties'='true',false)
+      or coalesce(p_applicability->>'quiz'='true',false)) and coalesce(length(trim(p_applicability->>'reason')),0) not between 1 and 1000
+    then raise exception 'Для неприменимости необходимо обоснование'; end if;
   if p_strategy is not null and (p_strategy not between 0 and 1 or p_strategy<>round(p_strategy,2)
     or coalesce(length(trim(p_strategy_reason)),0) not between 1 and 2000) then
     raise exception 'Стратегия: балл 0–1 и содержательное обоснование'; end if;
@@ -257,25 +297,31 @@ begin
   elsif p_debrief_id is not null or p_debrief_revision is not null then
     raise exception 'Разбор без оценки не должен иметь привязку к версии';
   end if;
-  insert into private.vsn2_reviews(assessment_id,reviewer_id,duty_items,duties_complete,
+  insert into private.vsn2_reviews(assessment_id,reviewer_id,duty_items,duties_complete,applicability,
     strategy,strategy_reason,debrief,debrief_reason,debrief_id,debrief_revision,reviewed_at)
-  values(a.id,uid,p_duty_items,p_duties_complete,p_strategy,p_strategy_reason,
+  values(a.id,uid,p_duty_items,p_duties_complete,p_applicability,p_strategy,p_strategy_reason,
     p_debrief,p_debrief_reason,p_debrief_id,p_debrief_revision,now())
   on conflict(assessment_id) do update set reviewer_id=excluded.reviewer_id,
-    duty_items=excluded.duty_items,duties_complete=excluded.duties_complete,
+    duty_items=excluded.duty_items,duties_complete=excluded.duties_complete,applicability=excluded.applicability,
     strategy=excluded.strategy,strategy_reason=excluded.strategy_reason,
     debrief=excluded.debrief,debrief_reason=excluded.debrief_reason,
     debrief_id=excluded.debrief_id,debrief_revision=excluded.debrief_revision,reviewed_at=excluded.reviewed_at;
-  return public.get_vsn2_review(a.id);
+  preview:=public.get_vsn2_review(a.id);
+  if preview is null then raise exception 'Окно оценки изменилось'; end if;
+  if exists(select 1 from jsonb_each(p_applicability) e
+    where e.key in ('cases','duties','quiz') and e.value='true'::jsonb
+    and coalesce(preview->'applicability_options'->>e.key,'false')<>'true')
+    then raise exception 'Неприменимость не подтверждена фактическими данными'; end if;
+  return preview;
 end;
 $function$;
-revoke all on function public.save_vsn2_review(uuid,jsonb,boolean,numeric,text,numeric,text,uuid,timestamptz,timestamptz) from public, anon, authenticated;
+revoke all on function public.save_vsn2_review(uuid,jsonb,boolean,numeric,text,numeric,text,uuid,timestamptz,timestamptz,jsonb) from public, anon, authenticated;
 -- Grants are defined at the end of this candidate migration.
 
 -- Explicit teacher authorization is enforced in both RPCs.
 -- Grants remain in candidate migration only, not applied to production.
 grant execute on function public.get_vsn2_review(uuid) to authenticated;
-grant execute on function public.save_vsn2_review(uuid,jsonb,boolean,numeric,text,numeric,text,uuid,timestamptz,timestamptz) to authenticated;
+grant execute on function public.save_vsn2_review(uuid,jsonb,boolean,numeric,text,numeric,text,uuid,timestamptz,timestamptz,jsonb) to authenticated;
 -- Explicit adoption of a complete VSN2 result, never a bulk recalculation.
 -- Existing deadline/document penalties and finalization pathway are retained.
 create function public.finalize_vsn2_review(p_assessment_id uuid,p_expected_reviewed_at timestamptz,p_expected_total numeric)

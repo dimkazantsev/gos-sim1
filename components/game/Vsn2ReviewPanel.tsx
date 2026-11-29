@@ -6,12 +6,15 @@ import {formatGradeScore,parseTeacherGradeInput} from '@/lib/gradeScore';
 
 type DutyStatus='fulfilled'|'unfulfilled'|'not_applicable'|'unknown';
 type Duty={key:string;reason:string;status:DutyStatus};
+type Applicability={cases?:boolean;duties?:boolean;quiz?:boolean;reason?:string};
 type Review={
+ applicability:Applicability;
  duty_items:Duty[];duties_complete:boolean;strategy:number|null;strategy_reason:string|null;
  debrief:number|null;debrief_reason:string|null;debrief_id:string|null;debrief_revision:string|null;reviewed_at:string|null;
 };
 type PersonalEvidence={key:string;label:string;at:string};
 type Preview={
+ proposed_total:number|null;applicability_options:{cases:boolean;duties:boolean;quiz:boolean};
  personal_evidence:{items:PersonalEvidence[];truncated:boolean};
  total:number|null;strategy:number|null;debrief:number|null;
  ratios:{cases:number|null;duties:number|null;quiz_correct:number|null;quiz_coverage:number|null};
@@ -30,6 +33,7 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
  const [data,setData]=useState<Preview|null>(null);
  const [items,setItems]=useState<Duty[]>([]);
  const [complete,setComplete]=useState(false);
+ const [applicability,setApplicability]=useState<Applicability>({});
  const [strategy,setStrategy]=useState('');
  const [strategyReason,setStrategyReason]=useState('');
  const [debrief,setDebrief]=useState('');
@@ -42,7 +46,7 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
   setData(p);setLoaded(true);
   if(!p)return;
   const r=p.review;
-  setItems(r.duty_items);setComplete(r.duties_complete);
+  setItems(r.duty_items);setComplete(r.duties_complete);setApplicability(r.applicability||{});
   setStrategy(formatGradeScore(r.strategy)==='—'?'':formatGradeScore(r.strategy));
   setStrategyReason(r.strategy_reason||'');
   const current=p.debrief_source&&r.debrief_id===p.debrief_source.id&&r.debrief_revision===p.debrief_source.revision;
@@ -68,7 +72,8 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
   &&(strategy.trim()===''||strategyReason.trim().length>0)
   &&(debrief.trim()===''||(!!data?.debrief_source&&debriefReason.trim().length>0))
   &&items.every(x=>x.key.trim()&&x.reason.trim()&&!x.key.trim().toLowerCase().startsWith('vote:'))
-  &&new Set(keys).size===keys.length&&(!complete||items.every(x=>x.status!=='unknown'));
+  &&new Set(keys).size===keys.length&&(!complete||items.every(x=>x.status!=='unknown'))
+  &&(!(applicability.cases||applicability.duties||applicability.quiz)||!!applicability.reason?.trim());
  async function save(){
   if(!valid||!data)return;
   setBusy(true);setMessage('');
@@ -80,7 +85,7 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
     p_debrief:ds,p_debrief_reason:debriefReason.trim()||null,
     p_debrief_id:ds===null?null:data.debrief_source?.id,
     p_debrief_revision:ds===null?null:data.debrief_source?.revision,
-    p_expected_reviewed_at:data.review.reviewed_at
+    p_expected_reviewed_at:data.review.reviewed_at,p_applicability:applicability
    });
    if(r.error){setMessage(r.error.message);return;}
    apply(r.data as Preview|null);setMessage('Проверка сохранена. Ведомость не изменена.');
@@ -102,6 +107,18 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
     <p><strong>Проверочный итог: {data.total===null?'Не определён':formatGradeScore(data.total)+' / 3'}</strong></p>
    </section>
    <section className="gradeApproval">
+    <details>
+     <summary>Предлагаемый порядок неприменимых компонентов</summary>
+     <p>Вес перераспределяется только внутри правового балла. Неизвестные сведения не исключаются. Этот вариант не утверждён и не применяется к Ведомости.</p>
+     {([{key:'cases',label:'Не назначены ситуации',allowed:data.applicability_options?.cases},
+        {key:'duties',label:'Нет доступных личных обязанностей',allowed:complete&&data.duties.votes_due===0&&items.every(x=>x.status==='not_applicable')},
+        {key:'quiz',label:'Не назначен Блиц',allowed:data.applicability_options?.quiz}] as const).map(x=>
+       <label key={x.key}><input type="checkbox" checked={!!applicability[x.key]} disabled={busy||(!x.allowed&&!applicability[x.key])}
+        onChange={e=>setApplicability(prev=>({...prev,[x.key]:e.target.checked}))}/>{x.label}</label>)}
+     <label>Обоснование неприменимости<textarea rows={2} maxLength={1000} value={applicability.reason||''} disabled={busy}
+      onChange={e=>setApplicability(prev=>({...prev,reason:e.target.value}))}/></label>
+     <p>Сохранённый предложенный расчёт: {data.proposed_total==null?'Не определён':formatGradeScore(data.proposed_total)+' / 3'}</p>
+    </details>
     <p><strong>Личные обязанности, кроме автоматически учтённых голосований</strong></p>
     {data.personal_evidence?.items.length>0&&<details>
      <summary>Зафиксированные личные действия ({data.personal_evidence.items.length})</summary>
@@ -122,10 +139,11 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
     </div>)}
     <button type="button" disabled={busy||items.length>=200} onClick={()=>{setItems(prev=>[...prev,{key:'',reason:'',status:'unknown'}]);setComplete(false);}}>Добавить обязанность</button>
     <label><input type="checkbox" checked={complete} disabled={busy} onChange={e=>setComplete(e.target.checked)}/> Подтверждён полный перечень доступных персональных обязанностей</label>
+    <p>Предлагаемая шкала содержательной оценки: 0 — критерий не раскрыт; 0,1 — раскрыт частично; 0,2 — раскрыт аргументированно. Пять признаков по каждому направлению, до 1 балла. Преподаватель проверяет фактический смысл, а не длину текста или наличие слов.</p>
     <label>Стратегия и интересы (0–1)<input type="text" inputMode="decimal" maxLength={4} value={strategy} disabled={busy} aria-invalid={!validScore(strategy)} onChange={e=>setStrategy(e.target.value)}/></label>
-    <label>Обоснование стратегии: цели, альтернативы, интересы, ресурсы и риски<textarea rows={3} maxLength={2000} value={strategyReason} disabled={busy} onChange={e=>setStrategyReason(e.target.value)}/></label>
+    <label>Обоснование стратегии: цели, интересы, альтернативы, ресурсы, риски и последствия<textarea rows={3} maxLength={2000} value={strategyReason} disabled={busy} onChange={e=>setStrategyReason(e.target.value)}/></label>
     <label>Разбор этапа (0–1)<input type="text" inputMode="decimal" maxLength={4} value={debrief} disabled={busy||!data.debrief_source} aria-invalid={!validScore(debrief)} onChange={e=>setDebrief(e.target.value)}/></label>
-    <label>Обоснование разбора: причины, последствия, интересы, институты<textarea rows={3} maxLength={2000} value={debriefReason} disabled={busy||!data.debrief_source} onChange={e=>setDebriefReason(e.target.value)}/></label>
+    <label>Обоснование разбора: причины, интересы, институты, результат, политические последствия<textarea rows={3} maxLength={2000} value={debriefReason} disabled={busy||!data.debrief_source} onChange={e=>setDebriefReason(e.target.value)}/></label>
     {!data.debrief_source&&<p>Нет сохранённого разбора для проверки.</p>}
     <div><button type="button" className="primary" disabled={busy||!valid} onClick={()=>void save()}>Сохранить проверку</button></div>
    </section>
