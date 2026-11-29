@@ -146,7 +146,7 @@ AS $function$
      and not exists(select 1 from public.game_final_surveys b where b.game_id=p_game and b.user_id=p_user)
 
  ), extra_actions as (
-   select p.duty_key,p.label,coalesce(p.alias,p.duty_key)
+   select p.duty_key key,p.label label,coalesce(p.alias,p.duty_key) alias
    from private.vsn2_personal_action_proofs p
    where p.game_id=p_game and p.stage_no=p_stage and p.user_id=p_user and p.occurred_at between p_start and p_end
    union all
