@@ -8,6 +8,7 @@ const env={...process.env,PGCONNECT_TIMEOUT:'12',PGOPTIONS:'-c statement_timeout
 const src=fs.readFileSync('supabase/migrations/20261129140000_vsn2_verified_personal_duties.sql','utf8');
 const tracked=fs.readFileSync('supabase/migrations/20261129170000_vsn2_tracked_duties.sql','utf8');
 const rollout=fs.readFileSync('supabase/migrations/20261129180000_vsn2_new_stage_rollout.sql','utf8');
+const ordering=fs.readFileSync('supabase/migrations/20261129190000_vsn2_pin_before_calculation.sql','utf8');
 const rubric=fs.readFileSync('supabase/migrations/20261129120000_vsn2_review_and_shadow_total.sql','utf8');
 const take=(s,re)=>{const m=s.match(re);assert(m,'Production function missing');return m[0];};
 function sql(s){return new Promise((resolve,reject)=>{const p=spawn('psql',['-X','-A','-t','-q','-v','ON_ERROR_STOP=1','-f','-'],{env});let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);p.on('error',reject);p.on('close',n=>n===0?resolve(out.trim()):reject(Error(err.slice(-3000))));p.stdin.end(s);});}
@@ -66,11 +67,16 @@ take(rubric,/create function private\.vsn2_proposed_normalized_total[\s\S]*?\$no
 "insert into private.vsn2_stage_versions(game_id,stage_no,formula_version) select game_id,stage_no,1 from game_stages;",
 take(rollout,/create function private\.vsn2_pin_stage_version[\s\S]*?\$pin\$;/i),
 take(rollout,/create trigger vsn2_pin_stage_version[\s\S]*?execute function private\.vsn2_pin_stage_version\(\);/i),
+ordering,
 take(rollout,/create function private\.vsn2_stage_is_active[\s\S]*?\$active\$;/i),
 take(rollout,/create function private\.vsn2_review_after_cutoff[\s\S]*?\$cutoff\$;/i),
 "insert into game_stages values ('"+game+"',2,'completed','"+end+"','"+middle+"');",
 "update private.vsn2_rollout set activated_at='"+middle+"';",
-"insert into game_stages values ('"+game+"',3,'open',null,'"+middle+"'),('"+game+"',4,'completed','"+end+"','"+middle+"');",
+"create function private.fixture_calculation() returns trigger language plpgsql as $begin if new.status='open' and new.stage_no=3 and not private.vsn2_stage_is_active(new.game_id,new.stage_no) then raise exception 'Formula must be pinned before calculation';end if;return new;end$;",
+"create trigger trg_vsn_stage_status after update of status on game_stages for each row execute function private.fixture_calculation();",
+"insert into game_stages values ('"+game+"',3,'locked',null,null);",
+"update game_stages set status='open',opened_at='"+middle+"' where stage_no=3;",
+"insert into game_stages values ('"+game+"',4,'completed','"+end+"','"+middle+"');",
 "update game_stages set status='open',opened_at='"+end+"' where stage_no=2;",
 "update game_stages set status='completed' where stage_no=2;",
 
