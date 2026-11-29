@@ -355,6 +355,10 @@ with a as (
       count(*) filter(where x->>'status'='unknown') unknown_count
     from jsonb_array_elements(coalesce(r.duty_items,'[]'::jsonb)) x
     where not exists(select 1 from jsonb_array_elements(sp.items) k where k->>'key'=lower(trim(x->>'key')))
+      and not (a.stage_no=10 and exists(select 1 from public.formal_documents f
+        where f.game_id=a.game_id and f.stage_no=10 and f.author_id=a.user_id
+          and lower(trim(x->>'key')) in ('formal_documents:'||f.id::text,'formal_document_history:'||f.id::text||':зарегистрировано послание президента')
+          and exists(select 1 from jsonb_array_elements(sp.items) k where k->>'key'='presidential_addresses:'||(f.metadata->>'presidential_address_id'))))
   ) d
 ), components as (
   select *,
@@ -597,6 +601,30 @@ AS $function$
      and v.stage_no=p_stage and v.status='closed' and v.procedure_key='state_program' and v.result_code='passed' and v.result_quorum_met
      and v.closed_at<=d.signed_at
      and private.vsn2_student_eligible_throughout(p_game,p_user,d.signed_at,d.signed_at)
+   union all
+   select 'presidential_addresses:'||d.id::text,'Публикация послания Президента и утверждённых целей','fulfilled'
+   from public.presidential_addresses d
+   where p_stage=10 and d.game_id=p_game and d.stage_no=p_stage and d.status='published'
+     and d.published_at between p_start and p_end
+     and private.vsn2_student_eligible_throughout(p_game,p_user,d.published_at,d.published_at)
+     and exists(select 1 from public.formal_documents f
+       where f.game_id=p_game and f.stage_no=p_stage and f.author_id=p_user
+       and f.metadata->>'presidential_address_id'=d.id::text
+       and f.metadata->>'approved_by'=p_user::text and f.metadata->>'document_kind'='presidential_address'
+       and exists(select 1 from public.formal_document_history h where h.document_id=f.id and h.game_id=p_game
+         and h.actor_id=p_user and h.action='Зарегистрировано послание Президента' and h.created_at between p_start and p_end))
+   union all
+   select 'government_program_speaker_questions:'||q.id::text,'Личный ответ на вопрос к государственной программе','fulfilled'
+   from public.government_program_speaker_questions q join public.government_sessions s on s.id=q.session_id and s.game_id=q.game_id
+   where p_stage=11 and q.game_id=p_game and s.stage_no=p_stage and q.answered_by=p_user
+     and q.answered_at between p_start and p_end and nullif(btrim(q.answer_text),'') is not null
+     and private.vsn2_student_eligible_throughout(p_game,p_user,q.answered_at,q.answered_at)
+   union all
+   select 'institution_meeting_records:'||m.institution_key||':agenda','Утверждение повестки Государственной Думы','fulfilled'
+   from public.institution_meeting_records m where p_stage=12 and m.game_id=p_game and m.stage_no=p_stage and m.institution_key='gd'
+     and m.agenda_approved_by=p_user and m.agenda_approved_at between p_start and p_end
+     and private.vsn2_student_eligible_throughout(p_game,p_user,m.agenda_approved_at,m.agenda_approved_at)
+
  ), missed as (
    select 'presidential_student_system_votes:'||p_user::text key,'Личное голосование по системе выборов Президента'::text label,'unfulfilled'::text status
    from public.presidential_student_system_result r join public.presidential_election_schedule s using(game_id)

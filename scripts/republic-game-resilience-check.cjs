@@ -318,8 +318,10 @@ async function main(){
   const h=harness(),old=h.hold('games');try{
    const first=h.render().refresh();await tick();h.setRevision(2);const second=h.render().refresh();await tick();
    assert.equal(h.rpcCount('get_my_game_identity'),1,'Concurrent refresh must share only the pending identity read');
-   old.resolve();await Promise.all([first,second]);assert.equal(h.render().game.current_round,1);
-   await h.render().refresh();assert.equal(h.render().game.current_round,2);assert.equal(h.rpcCount('get_my_game_identity'),2);
+   old.resolve();await Promise.all([first,second]);
+   // The subsequent core projection may already contain revision 2; the identity RPC was coalesced.
+   assert.equal(h.render().game.current_round,2);assert.equal(h.rpcCount('get_my_game_identity'),1);
+   h.setRevision(3);await h.render().refresh();assert.equal(h.render().game.current_round,3);assert.equal(h.rpcCount('get_my_game_identity'),2);
   }finally{old.resolve();h.dispose();}
  });
  await check('Realtime waits for previous room removal before constructing a replacement',async()=>{
@@ -910,7 +912,7 @@ async function main(){
   const h=harness({effects:true});await h.settle();h.auth('SIGNED_IN','teacher-a');h.auth('TOKEN_REFRESHED','teacher-a');assert.equal(h.render().me.user_id,'teacher-a');assert.equal(h.render().game.current_round,1);assert.equal(h.render().teacher,true);h.dispose();
  });
  await check('A latest background refresh also completes initial loading',async()=>{
-  const h=harness({effects:true}),old=h.hold('games');h.render();await tick();h.setRevision(2);await h.render().refresh();assert.equal(h.render().loading,false);old.resolve();await h.settle();assert.equal(h.render().loading,false);assert.equal(h.render().game.current_round,2);h.dispose();
+  const h=harness({effects:true}),old=h.hold('games');try{h.render();await tick();h.setRevision(2);const latest=h.render().refresh();await tick();assert.equal(h.rpcCount('get_my_game_identity'),1,'Initial and manual identity checks coalesce');old.resolve();await latest;await h.settle();assert.equal(h.render().loading,false);assert.equal(h.render().game.current_round,2);}finally{old.resolve();h.dispose();}
  });
  await check('Unmounted reads cannot publish state',async()=>{
   const h=harness({effects:true});await h.settle();const old=h.hold('games');h.setRevision(2);const refresh=h.render().refresh();await tick();h.dispose();old.resolve();await refresh;assert.equal(h.render().game.current_round,1);
