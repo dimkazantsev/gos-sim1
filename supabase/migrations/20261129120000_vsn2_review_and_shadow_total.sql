@@ -105,7 +105,7 @@ revoke all on function private.vsn2_review_preview(uuid) from public, anon, auth
 create function public.get_vsn2_review(p_assessment_id uuid)
 returns jsonb language plpgsql stable security definer
 set search_path = pg_catalog, public, private, pg_temp
-as $
+as $function$
 declare a public.stage_assessments%rowtype; result jsonb; r private.vsn2_reviews%rowtype;
 begin
   if auth.uid() is null then raise exception 'Недостаточно прав' using errcode='42501'; end if;
@@ -126,7 +126,7 @@ begin
     from public.stage_debriefs d where d.game_id=a.game_id and d.user_id=a.user_id
       and d.stage_no=a.stage_no order by coalesce(d.updated_at,d.created_at) desc,d.id limit 1));
 end;
-$;
+$function$;
 revoke all on function public.get_vsn2_review(uuid) from public, anon, authenticated;
 -- One teacher-only write, replacing a complete snapshot atomically.
 -- Non-vote duties require a unique historical source identifier and reason.
@@ -138,7 +138,7 @@ create function public.save_vsn2_review(
   p_debrief_revision timestamptz, p_expected_reviewed_at timestamptz
 ) returns jsonb language plpgsql security definer
 set search_path = pg_catalog, public, private, pg_temp
-as $
+as $function$
 declare a public.stage_assessments%rowtype; uid uuid := auth.uid();
   s public.game_stages%rowtype; d public.stage_debriefs%rowtype; previous_review timestamptz;
 begin
@@ -201,7 +201,7 @@ begin
     debrief_id=excluded.debrief_id,debrief_revision=excluded.debrief_revision,reviewed_at=excluded.reviewed_at;
   return public.get_vsn2_review(a.id);
 end;
-$;
+$function$;
 revoke all on function public.save_vsn2_review(uuid,jsonb,boolean,numeric,text,numeric,text,uuid,timestamptz,timestamptz) from public, anon, authenticated;
 -- Grants are defined at the end of this candidate migration.
 
