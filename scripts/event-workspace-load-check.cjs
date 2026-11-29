@@ -7,9 +7,9 @@ const feedSource=fs.readFileSync(path.join(root,'components/game/EventWorkspace.
 const projections={
  event_assignments:'id,case_id,game_id,recipient_id,status,created_at',
  event_decisions:'id,case_id,actor_id,choice,role_snapshot',
- event_case_outcomes:'case_id,winner,trust_delta,votes_count,assignments_count,media_post_id,requested_trust_delta,resolution_kind',
+ event_case_outcomes:'case_id,winner,trust_delta,votes_count,assignments_count,media_post_id,requested_trust_delta,resolution_kind,auto_resolution',
  event_collaboration_invites:'id,case_id,inviter_id,recipient_id,status',
- event_authority_evidence:'decision_id,case_id,actor_id,authority_ok,lawful,strategy_point,role_snapshot,legal_basis'
+ event_authority_evidence:'decision_id,case_id,actor_id,authority_ok,lawful,strategy_point,role_snapshot,legal_basis,score_share'
 };
 for(const [table,columns] of Object.entries(projections)){
  assert(feedSource.includes("supabase.from('"+table+"').select('"+columns+"').eq('game_id',game.id)"),

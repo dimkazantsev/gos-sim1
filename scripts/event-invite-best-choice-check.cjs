@@ -40,7 +40,8 @@ assert.equal(members.slice(0,2).filter(m=>!assigned.includes(m.user_id)).length,
 const workspace=fs.readFileSync('components/game/EventWorkspace.tsx','utf8');
 const authorityMigration=fs.readFileSync('supabase/migrations/20261123204000_authority_violations_reduce_lawfulness_not_trust.sql','utf8');
 const collabPosition=workspace.indexOf('<EventCollaboration g={g}');
-const votePosition=workspace.indexOf('<EventChoicePanel labels={labels}');
+const votePosition=workspace.indexOf('<EventChoicePanel ');
+assert(votePosition>0&&workspace.slice(votePosition,workspace.indexOf('/>',votePosition)).includes('labels={labels}'),'Voting panel keeps actual labels independently of prop order');
 assert(collabPosition>0&&votePosition>collabPosition,'Show collaboration and invitation before voting');
 assert.equal(workspace.split('<EventCollaboration g={g}').length-1,1,'Do not mount duplicate collaboration widgets');
 assert(collab.includes('Проверьте полномочия до голосования.'),'Explain when to invite');

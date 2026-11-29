@@ -51,13 +51,14 @@ async function main(){
    await page.route('https://*.supabase.co/**',async route=>{
     const address=new URL(route.request().url());let response=[];
     if(address.pathname.includes('/republic_comic_chapters')){calls.push(address.searchParams.get('game_id'));if(unavailable){await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'Network request failed'})});return}response=address.searchParams.get('game_id')==='eq.another-classroom'?[]:chapters.map(c=>longChapter&&c.id==='completed-10'?{...c,body:c.body+'\n\nПодробный протокол главы. '+('Участники проверили бюджетные назначения, сроки исполнения, источники финансирования и порядок парламентского контроля. Обоснования и приложения сохранены в реестре документов.\n\n').repeat(14)}:c)}
+    if(address.pathname.includes('/get_profile_offices_and_memberships'))response={offices:[],memberships:[]};
     if(address.pathname.includes('/get_member_public_stats'))response=[{posts:0,votes_cast:0,documents_created:0,activity_entries:0,events_decided:0}];
     if(address.pathname.includes('/get_achievement_catalog_counts'))response={open:60,hidden:40};
     if(address.pathname.includes('/is_my_platform_admin'))response=false;
     await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(response)});
    });
    await page.goto(url);await page.addStyleTag({content:'nextjs-portal{display:none!important}'});await page.waitForFunction(()=>document.body.dataset.comicReady==='yes');
-   const profile=page.locator('.profileHeroControls');assert.equal(await profile.getByRole('button',{name:'Вводный комикс',exact:true}).count(),1);assert.equal(await profile.getByRole('button',{name:'Архив комиксов',exact:true}).count(),1);
+   const profile=page.locator('.profileHeroControls');await profile.getByRole('button',{name:'Вводный комикс',exact:true}).waitFor({state:'visible'}).catch(error=>{throw Error(error.message+'; page errors: '+errors.join('; '))});await profile.getByRole('button',{name:'Архив комиксов',exact:true}).waitFor({state:'visible'});assert.equal(await profile.getByRole('button',{name:'Вводный комикс',exact:true}).count(),1);assert.equal(await profile.getByRole('button',{name:'Архив комиксов',exact:true}).count(),1);
    await profile.getByRole('button',{name:'Вводный комикс',exact:true}).click();await page.locator('.comicOverlay h2').filter({hasText:'Республика после бури'}).waitFor();
    assert(await page.getByRole('button',{name:'Остановить автоматическое воспроизведение',exact:true}).isVisible(),'Manual replay starts animation immediately');await page.getByRole('button',{name:'Остановить автоматическое воспроизведение',exact:true}).click();
    assert.equal(await page.locator('.comicFrame').count(),1);const art=await page.locator('.comicFrame .comicArtwork').boundingBox();assert(art.height>145&&art.width>250,'Cinematic artwork must have real dimensions');await geometry(page);
