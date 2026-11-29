@@ -119,6 +119,7 @@ require('../components/game/useRepublicGame').useRepublicGame=()=>g;
 // the already-restored navigation state. Otherwise GameClient renders the
 // initial connection screen, and every embedded screen silently lacks its UI.
 require('../components/game/useSavedGameState').useSavedGameState=(_game,_user,_key,initial)=>[initial,()=>{},true,false];
+require('../components/game/useBrowserSectionHistory').useBrowserSectionHistory=()=>({ready:true,push:noop,move:noop});
 const GameClient=require('../components/GameClient').default;
 const base=renderToStaticMarkup(h(GameClient,{gameId:'design-preview'}));
 if(!base.includes('id="game-main"'))throw Error('Offline preview did not render game-main; navigation hydration mock is missing');
