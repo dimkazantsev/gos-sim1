@@ -153,8 +153,6 @@ select 'municipal_project_evidence:'||d.id::text as key,'Представлен�
 union all
 select 'crisis_responses:'||d.id::text as key,'Рассмотренный ответ на кризис'::text as label,d.reviewed_at as at from public.crisis_responses d where p_stage=15 and d.game_id=p_game and d.user_id=p_user and d.reviewed_at between p_start and p_end
 union all
-select 'event_authority_evidence:'||d.decision_id::text as key,'Правомерное решение в пределах полномочий'::text as label,d.created_at as at from public.event_authority_evidence d where p_stage=15 and d.game_id=p_game and d.actor_id=p_user and d.created_at between p_start and p_end and d.stage_no=p_stage and d.authority_ok and d.lawful
-union all
 select 'game_final_surveys:'||d.user_id::text as key,'Итоговая анкета и предложение'::text as label,d.submitted_at as at from public.game_final_surveys d where p_stage=16 and d.game_id=p_game and d.user_id=p_user and d.submitted_at between p_start and p_end and d.word_count>=300
 union all
 select 'formal_documents:'||d.id::text,'Создание официального документа',d.created_at from public.formal_documents d where d.game_id=p_game and d.stage_no=p_stage and d.author_id=p_user and d.created_at between p_start and p_end
@@ -278,4 +276,51 @@ revoke all on function public.save_vsn2_review(uuid,jsonb,boolean,numeric,text,n
 -- Grants remain in candidate migration only, not applied to production.
 grant execute on function public.get_vsn2_review(uuid) to authenticated;
 grant execute on function public.save_vsn2_review(uuid,jsonb,boolean,numeric,text,numeric,text,uuid,timestamptz,timestamptz) to authenticated;
+-- Explicit adoption of a complete VSN2 result, never a bulk recalculation.
+-- Existing deadline/document penalties and finalization pathway are retained.
+create function public.finalize_vsn2_review(p_assessment_id uuid,p_expected_reviewed_at timestamptz,p_expected_total numeric)
+returns numeric language plpgsql security definer
+set search_path = pg_catalog, public, private, pg_temp
+as $finalize$
+declare a public.stage_assessments%rowtype; r private.vsn2_reviews%rowtype;
+  v jsonb; gross numeric; net numeric; law numeric; strat numeric; analysis numeric; explanation text;
+begin
+  if auth.uid() is null then raise exception 'Недостаточно прав' using errcode='42501'; end if;
+  select * into a from public.stage_assessments where id=p_assessment_id;
+  if not found or not private.is_game_teacher(a.game_id) then
+    raise exception 'Недостаточно прав' using errcode='42501';
+  end if;
+  select * into a from public.stage_assessments where id=p_assessment_id for update;
+  if not found or a.status<>'draft' or not private.is_game_teacher(a.game_id) then
+    raise exception 'Оценка недоступна для утверждения' using errcode='42501';
+  end if;
+  select * into r from private.vsn2_reviews where assessment_id=a.id;
+  if not found or r.reviewed_at is distinct from p_expected_reviewed_at then
+    raise exception 'Проверка изменилась. Откройте её заново.' using errcode='40001';
+  end if;
+  -- No new result for closed, archived or unresolved records.
+  v:=private.vsn2_review_preview(a.id);
+  gross:=(v->>'total')::numeric;
+  if gross is null or gross is distinct from p_expected_total then
+    raise exception 'Расчёт неполон или изменился. Откройте проверку заново.';
+  end if;
+  law:=round(0.30*(v->'ratios'->>'cases')::numeric+0.30*(v->'ratios'->>'duties')::numeric
+     +0.30*(v->'ratios'->>'quiz_correct')::numeric+0.10*(v->'ratios'->>'quiz_coverage')::numeric,2);
+  strat:=(v->>'strategy')::numeric;
+  analysis:=(v->>'debrief')::numeric;
+  explanation:='ВСН 2.0. Право и правила: '||law||'/1. Стратегия и интересы: '||strat||'/1. Анализ этапа: '||analysis||'/1. До предусмотренных правилами снижений: '||gross||'/3.';
+  -- Existing BEFORE trigger applies the established penalties exactly once.
+  update public.stage_assessments set auto_score=gross,criterion_law=law=1,
+    criterion_strategy=strat=1,criterion_debrief=analysis=1,
+    evidence_summary=coalesce(evidence_summary,'{}'::jsonb)||jsonb_build_object(
+      'vsn2',v-'mode','legal_component',law,'formula_version',2),
+    public_rationale=explanation,updated_at=now()
+  where id=a.id returning auto_score into net;
+  update public.stage_assessments set public_rationale=explanation||' После снижений: '||net||'/3.' where id=a.id;
+  perform public.finalize_stage_assessment(a.id,net,null);
+  return net;
+end;
+$finalize$;
+revoke all on function public.finalize_vsn2_review(uuid,timestamptz,numeric) from public,anon,authenticated;
+-- Keep execution disabled until formula policy and integration checks are approved.
 -- No publication, grade updates, or automatic backfill in this migration.
