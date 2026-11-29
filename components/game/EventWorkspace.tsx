@@ -22,7 +22,8 @@ type CaseRow={id:string;game_id:string;case_key:string;title:string;situation:st
 type Assignment={id:string;case_id:string;game_id:string;recipient_id:string;status:string;created_at:string;vote_round?:number;runoff_options?:string[]|null};
 type Decision={id:string;case_id:string;actor_id:string;choice:string;role_snapshot?:string;vote_round?:number};
 type Authority={decision_id:string;case_id:string;actor_id:string;authority_ok:boolean;lawful:boolean;strategy_point:boolean;role_snapshot:string;legal_basis:string;score_share?:number};
-type AutomaticResolution={choice:string;sender_id:string;sender_competent:boolean;stage:number;scope:string;recipients:{user_id:string;name:string;role:string|null}[]};
+type AutoTransferPenalties={choice_trust:number;trust_penalty:number;trust_net_requested:number;trust_net_actual:number;lawfulness_requested:number;lawfulness_actual:number;party_id:string|null;party_name:string|null;party_support_requested:number|null;party_support_actual:number|null};
+type AutomaticResolution={penalties?:AutoTransferPenalties;choice:string;sender_id:string;sender_competent:boolean;stage:number;scope:string;recipients:{user_id:string;name:string;role:string|null}[]};
 type Outcome={auto_resolution?:AutomaticResolution|null;case_id:string;winner:string;trust_delta:number;votes_count:number;assignments_count:number;media_post_id:string|null;requested_trust_delta?:number;resolution_kind?:string;winning_fiscal_effect?:EventFiscalEffect|null;winning_description?:string|null;collective_metric_effects?:Record<string,number>|null};
 type EventCompact={titles:{id:string;title:string}[];positive:number|null;negative:number|null};
 const EVENT_FEED_PAGE_SIZE=10;
@@ -395,6 +396,12 @@ export default function EventWorkspace({g,readOnly=false,mode='feed'}:{g:ReturnT
       {automatic&&(teacher||automatic.sender_id===me.user_id)&&<div className="eventOutcomeNote">
        <strong>Две ошибочные передачи</strong>
        <p>Система случайным образом выбрала один из предусмотренных вариантов. За эту ситуацию баллы не начисляются.</p>
+       {automatic.penalties&&<>
+        <strong>Последствия ошибочных передач</strong>
+        <p>Доверие: эффект варианта {automatic.penalties.choice_trust>0?'+':''}{Number(automatic.penalties.choice_trust).toLocaleString('ru-RU')} п.п.; штраф −0,5 п.п. Фактический итог: {Number(automatic.penalties.trust_net_actual).toLocaleString('ru-RU')} п.п.</p>
+        <p>Правовая устойчивость: {Number(automatic.penalties.lawfulness_actual).toLocaleString('ru-RU')} п.п. (штраф −1 п.п.).</p>
+        <p>{automatic.penalties.party_id?'Поддержка партии «'+automatic.penalties.party_name+'»: '+Number(automatic.penalties.party_support_actual).toLocaleString('ru-RU')+' п.п. (штраф −0,5 п.п.).':'У участника нет партии — партийный штраф не применяется.'}</p>
+       </>}
        <strong>{automatic.sender_competent?'Передавать ситуацию не следовало':'Кому следовало передать ситуацию'}</strong>
        <p>{automatic.sender_competent?'Назначенный участник сам обладал необходимыми полномочиями. ':''}{automatic.stage} этап · {automatic.scope}.</p>
        {!automatic.sender_competent&&(automatic.recipients.length?automatic.recipients.map(person=><p key={person.user_id}>{person.name}{person.role?' · '+person.role:''}</p>):<p>На момент автоматического решения действующих компетентных участников не было.</p>)}
