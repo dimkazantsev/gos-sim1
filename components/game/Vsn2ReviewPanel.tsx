@@ -19,8 +19,8 @@ type Review={
  debrief:number|null;debrief_reason:string|null;debrief_id:string|null;debrief_revision:string|null;reviewed_at:string|null;
 };
 type PersonalEvidence={key:string;label:string;at:string};
-type AuthorityEvent={source:'member'|'office'|'institution'|'municipal'|'access';key:string;at:string;state:Record<string,unknown>|null};
-const authorityLabels={member:'Участие в игре',office:'Должность',institution:'Назначение в орган',municipal:'Муниципальный проект',access:'Ограничение доступа'};
+type AuthorityEvent={source:'member'|'office'|'institution'|'municipal'|'access'|'consequence';key:string;at:string;state:Record<string,unknown>|null};
+const authorityLabels={member:'Участие в игре',office:'Должность',institution:'Назначение в орган',municipal:'Муниципальный проект',access:'Ограничение доступа',consequence:'Ограничение полномочий'};
 type Preview={
  authority_history?:{coverage:'none'|'partial'|'tracked';captured_at:string;truncated:boolean;items:AuthorityEvent[]}|null;
  can_approve:boolean;missing_timely_debrief:boolean;
@@ -128,7 +128,7 @@ export default function Vsn2ReviewPanel({assessmentId,onApproved}:{assessmentId:
     <p><strong>Проверочный итог: {data.total===null?'Не определён':formatGradeScore(data.total)+' / 3'}</strong></p>
    </section>
    <section className="gradeApproval">
-    {data.authority_history&&<details><summary>История персональных полномочий</summary><p>{data.authority_history.coverage==='tracked'?'Изменения фиксируются в пределах этапа.':data.authority_history.coverage==='partial'?'История охватывает только часть этапа.':'Достоверной истории полномочий за этот этап нет.'} Запись не подтверждает исполнение обязанности.</p>{data.authority_history.items.map((x,i)=><p key={i}>{new Date(x.at).toLocaleString('ru-RU')} · {authorityLabels[x.source]}: {x.state===null?'прекращено':String(x.state.role||x.state.unit_kind||x.state.kind||x.state.action||'зафиксировано')}{x.state?.status?' · '+(x.state.status==='active'?'действует':x.state.status==='ended'?'прекращено':x.state.status==='pending'?'ожидает подтверждения':'статус зафиксирован'):''}</p>)}{data.authority_history.truncated&&<p>Показаны первые 200 записей. Полноту необходимо проверить отдельно.</p>}</details>}
+    {data.authority_history&&<details><summary>История персональных полномочий</summary><p>{data.authority_history.coverage==='tracked'?'Изменения фиксируются в пределах этапа.':data.authority_history.coverage==='partial'?'История охватывает только часть этапа.':'Достоверной истории полномочий за этот этап нет.'} Запись не подтверждает исполнение обязанности.</p>{data.authority_history.items.map((x,i)=><p key={i}>{new Date(x.at).toLocaleString('ru-RU')} · {authorityLabels[x.source]}: {x.state===null?'прекращено':String(x.state.role||x.state.unit_kind||x.state.kind||x.state.action||'зафиксировано')}{x.state?.status?' · '+(x.state.status==='active'?'действует':x.state.status==='ended'?'прекращено':x.state.status==='pending'?'ожидает подтверждения':({suspended:'отстранён',arrested:'арестован',detained:'задержан',deceased:'погиб',incapacitated:'недееспособен'} as Record<string,string>)[String(x.state.status)]||'статус зафиксирован'):''}</p>)}{data.authority_history.truncated&&<p>Показаны первые 200 записей. Полноту необходимо проверить отдельно.</p>}</details>}
     <details>
      <summary>Предлагаемый порядок неприменимых компонентов</summary>
      <p>Вес перераспределяется только внутри правового балла. Неизвестные сведения не исключаются. Вариант применяется к Ведомости только при отдельном явном подтверждении методики и утверждении оценки.</p>
