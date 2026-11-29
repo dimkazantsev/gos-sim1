@@ -13,6 +13,7 @@ const proofs=fs.readFileSync('supabase/migrations/20261129200000_vsn2_personal_a
 const negotiations=fs.readFileSync('supabase/migrations/20261130003000_vsn2_negotiation_evidence.sql','utf8');
 const committee=fs.readFileSync('supabase/migrations/20261130004000_vsn2_committee_municipal_duties.sql','utf8');
 const budget=fs.readFileSync('supabase/migrations/20261130005000_vsn2_budget_personal_duties.sql','utf8');
+const teams=fs.readFileSync('supabase/migrations/20261130006000_vsn2_ministry_legislative_duties.sql','utf8');
 const rubric=fs.readFileSync('supabase/migrations/20261129120000_vsn2_review_and_shadow_total.sql','utf8');
 const take=(s,re)=>{const m=s.match(re);assert(m,'Production function missing');return m[0];};
 function sql(s){return new Promise((resolve,reject)=>{const p=spawn('psql',['-X','-A','-t','-q','-v','ON_ERROR_STOP=1','-f','-'],{env});let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);p.on('error',reject);p.on('close',n=>n===0?resolve(out.trim()):reject(Error(err.slice(-3000))));p.stdin.on('error',e=>{if(e.code!=='EPIPE')reject(e)});p.stdin.end(s);});}
@@ -42,7 +43,7 @@ const fixture=[
 'create table presidential_election_schedule(game_id uuid,updated_at timestamptz);',
 'create table presidential_addresses(id uuid,game_id uuid,stage_no int,status text,published_at timestamptz);',
 'create table formal_documents(id uuid,game_id uuid,stage_no int,author_id uuid,metadata jsonb);',
-'create table formal_document_history(document_id uuid,game_id uuid,actor_id uuid,action text,created_at timestamptz);',
+'create table formal_document_history(document_id uuid,game_id uuid,actor_id uuid,action text,created_at timestamptz not null default now());',
 'create table government_program_speaker_questions(id uuid,game_id uuid,session_id uuid,answered_by uuid,answered_at timestamptz,answer_text text);',
 'create table institution_meeting_records(game_id uuid,stage_no int,institution_key text,agenda_approved_by uuid,agenda_approved_at timestamptz);',
 
@@ -63,7 +64,7 @@ take(src,/create function private\.vsn2_missing_timely_debrief[\s\S]*?\$missing\
 take(tracked,/create function private\.vsn2_student_eligible_throughout[\s\S]*?\$eligible\$;/i),
 'create table private.vsn2_personal_action_proofs(game_id uuid,stage_no int,user_id uuid,duty_key text,label text,alias text,occurred_at timestamptz not null default now(),primary key(game_id,stage_no,user_id,duty_key));',
 take(proofs,/create function private\.vsn2_role_unrestricted_throughout[\s\S]*?\$restriction\$;/i),
-take(budget,/create or replace function private\.vsn2_tracked_duty_statuses[\s\S]*?\$function\$;/i),
+take(teams,/create or replace function private\.vsn2_tracked_duty_statuses[\s\S]*?\$function\$;/i),
 take(rubric,/create function private\.vsn2_rubric_total[\s\S]*?\$rubric\$;/i),
 take(rubric,/create function private\.vsn2_proposed_normalized_total[\s\S]*?\$normalize\$;/i),
 "insert into private.vsn2_authority_epoch values ('"+start+"','"+start+"');",
@@ -171,9 +172,14 @@ async function checkNegotiations(){
   "create function private.preview_budget_law_reallocation(a jsonb,b jsonb,c text,d text,e numeric) returns jsonb language sql as $qa$select '{}'::jsonb$qa$;",
   "create function private.can_review_budget_preliminary(d uuid,u uuid) returns boolean language sql stable as $qa$select u='"+uid(1)+"'::uuid or u='"+uid(3)+"'::uuid$qa$;",
   budget,
+ "create table party_member_mandates(game_id uuid,user_id uuid,base_mandates int);",
+ "create function private.game_role(g uuid,u uuid) returns text language sql stable as $qa$select 'minister'::text$qa$;",
+ "create function private.has_effective_role_like(g uuid,u uuid,p text[]) returns boolean language sql stable as $qa$select false$qa$;",
+ teams,
  "insert into game_members values ('"+game+"','"+uid(1)+"','student',null),('"+game+"','"+uid(2)+"','student',null),('"+game+"','"+uid(3)+"','teacher',null),('"+game+"','"+uid(4)+"','student',null);",
  "insert into game_parties values ('"+partyA+"','"+game+"','"+uid(1)+"'),('"+partyB+"','"+game+"','"+uid(2)+"');"
  ].join('\n'));
+ await sql("insert into private.vsn2_authority_events(game_id,user_id,source,observed_at,state) values ('"+game+"','"+uid(3)+"','member',now(),jsonb_build_object('kind','teacher','archived_at',null));");
  const propose="select public.propose_party_agreement('"+game+"','"+partyB+"','Договор','Согласованные условия');";
  const first=(await sql(asUser(1,propose))).split('\n').pop();
  const second=(await sql(asUser(1,propose))).split('\n').pop();
@@ -236,10 +242,22 @@ async function checkNegotiations(){
  await sql(asUser(3,review('return','Заключение преподавателя')));
  const actual=(await duties(13,1));
  const amendments=actual.find(x=>x.key==='budget_law_amendments:submission');
- assert(amendments);assert.deepEqual(amendments.aliases,['budget_law_amendments:'+a,'budget_law_amendments:'+b].sort());
+ assert(amendments);assert.deepEqual(amendments.aliases,['budget_law_amendments:'+a,'budget_law_amendments:'+b,'formal_document_history:'+other+':внесена бюджетная поправка ко ii чтению'].sort());
  assert.equal(actual.filter(x=>x.key==='budget_preliminary_reviews:'+other).length,1);
  for(const i of [2,3])assert.equal((await duties(13,i)).filter(x=>x.key.startsWith('budget_law_amendments:')||x.key.startsWith('budget_preliminary_reviews:')).length,0);
  console.log('Budget amendment and preliminary review: authorized actor, draft exclusion, deduplication, teacher overwrite and unauthorized actor verified');
+ await sql("update game_stages set status='completed' where stage_no=13;insert into game_stages(game_id,stage_no,status,opened_at) values ('"+game+"',9,'open',now()-interval '1 minute');update institution_units set unit_kind='ministry' where id='"+unit+"';");
+ const teamAssignment="select public.assign_institution_member('"+unit+"','"+uid(2)+"');";
+ await assert.rejects(sql(asUser(2,teamAssignment)));
+ await sql(asUser(1,teamAssignment));await sql(asUser(1,teamAssignment));await sql(asUser(3,teamAssignment));
+ assert.equal((await duties(9,1)).filter(x=>x.key==='ministry_team:formation').length,1);
+ for(const i of [2,3])assert.equal((await duties(9,i)).filter(x=>x.key==='ministry_team:formation').length,0);
+ await sql("insert into formal_document_history(document_id,game_id,actor_id,action,from_status,to_status) values ('"+election+"','"+game+"','"+uid(1)+"','Внесена поправка ко II чтению','amendments','amendments'),('"+election+"','"+game+"','"+uid(1)+"','Внесена поправка ко II чтению','reading2','reading2'),('"+election+"','"+game+"','"+uid(1)+"','Субъект инициативы направил отзыв','committee','committee'),('"+election+"','"+game+"','"+uid(2)+"','Внесена поправка ко II чтению','registered','registered');");
+ const legislative=await duties(12,1);
+ assert.equal(legislative.filter(x=>x.key==='bill_amendments:'+election).length,1);
+ assert.equal(legislative.filter(x=>x.key==='bill_reviews:'+election).length,1);
+ assert.equal((await duties(12,2)).filter(x=>x.key==='bill_amendments:'+election).length,0);
+ console.log('Ministry formation and legislative actions: actor attribution and deduplication verified');
 }
 const exercise=i=> "select jsonb_build_object('counts',(select jsonb_agg(jsonb_array_length(private.vsn2_tracked_duty_statuses('"+game+"','"+uid(i)+"',n,'"+start+"','"+end+"')) order by n) from generate_series(1,16)n),'missing',private.vsn2_missing_timely_debrief('"+game+"','"+uid(i)+"',16,'"+end+"'),'rubric',private.vsn2_rubric_total('[2,1,0,2,1]'),'total',private.vsn2_proposed_normalized_total(1,1,1,1,1,1,false,false,false));";
 (async()=>{await sql(fixture);assert.equal(await sql("select private.vsn2_review_after_cutoff('"+game+"',1,'completed'),private.vsn2_review_after_cutoff('"+game+"',2,'completed'),private.vsn2_review_after_cutoff('"+game+"',3,'open'),private.vsn2_review_after_cutoff('"+game+"',4,'completed'),private.vsn2_stage_is_active('"+other+"',2);"),'f|f|f|t|f');assert.equal(await sql("select string_agg(stage_no::text||':'||formula_version::text,',' order by stage_no) from private.vsn2_stage_versions;"),'1:1,2:1,3:2,4:2,16:1');const began=performance.now();const result=await Promise.all(Array.from({length:100},async(_,i)=>{const t=performance.now();const x=JSON.parse(await sql(exercise(i+1)));assert.deepEqual(x.counts,i===0?[1,1,1,1,1,3,1,4,1,2,1,2,1,2,1,1]:[1,0,0,1,0,2,0,0,0,0,0,0,0,1,0,1]);assert.equal(x.missing,i%2!==0);assert.equal(x.rubric,0.6);assert.equal(x.total,3);return performance.now()-t;}));for(const i of [101,102])assert.equal(await sql("select jsonb_array_length(private.vsn2_verified_special_duties('"+game+"','"+uid(i)+"',16,'"+start+"','"+end+"'));"),'0');for(const i of [103,104,105]){const x=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(i)+"',16,'"+start+"','"+end+"');"));assert.deepEqual(x.map(d=>d.status),i===103?['unfulfilled']:[]);}const missed=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(103)+"',6,'"+start+"','"+end+"');"));assert.deepEqual(missed.map(d=>d.status),['unfulfilled','unfulfilled']);const proposal=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(1)+"',2,'"+start+"','"+end+"');"));assert.equal(proposal.length,1);assert.equal(proposal[0].aliases.length,2);const campaign=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(1)+"',7,'"+start+"','"+end+"');"));assert.equal(campaign.length,1);assert.equal(campaign[0].aliases.length,2);const nominees=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(1)+"',9,'"+start+"','"+end+"');"));assert.equal(nominees.length,1);assert.equal(nominees[0].aliases.length,2);const suspended=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(106)+"',16,'"+start+"','"+end+"');"));assert.equal(suspended.length,0);const p=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(1)+"',10,'"+start+"','"+end+"');"));assert.ok(p.some(d=>d.key==='state_programs:'+election+':minister_review'));assert.equal(await sql("select private.vsn2_role_unrestricted_throughout('"+game+"','"+uid(106)+"','"+start+"','"+end+"');"),'f');result.sort((a,b)=>a-b);await checkNegotiations();console.log(JSON.stringify({connections:100,stageChecks:1600,totalMs:Math.round(performance.now()-began),p95Ms:Math.round(result[94]),scope:'real SQL helpers, isolated synthetic data, not full gameplay'}));})().catch(e=>{console.error(e);process.exitCode=1});
