@@ -365,7 +365,7 @@ export default function GradesView({g,compact=false,previewUserId,onOpenProfile,
      <footer className={analysisNoticeStyles.footer}><button type="button" className="secondary" onClick={()=>setExpiredNoticeStage(null)}>Понятно</button></footer>
     </section>
    </div>}
-   {selected&&selectedScope.current===loadScope&&<AssessmentModal g={g} assessment={assessment} selected={selected} student={selectedStudent} evidence={evidence} runs={runs} loading={loadingEvidence} teacher={false} editScore={editScore} setEditScore={setEditScore} note={note} setNote={setNote} busy={busy} close={()=>{evidenceRequest.current++;setSelected(null)}} ensureDraft={ensureDraft} recalc={recalc} finalize={finalize} reopen={reopen}/>}
+   {selected&&selectedScope.current===loadScope&&<AssessmentModal g={g} assessment={assessment} selected={selected} student={selectedStudent} evidence={evidence} runs={runs} loading={loadingEvidence} teacher={false} editScore={editScore} setEditScore={setEditScore} note={note} setNote={setNote} busy={busy} close={()=>{evidenceRequest.current++;setSelected(null)}} ensureDraft={ensureDraft} recalc={recalc} finalize={finalize} reopen={reopen} onVsn2Approved={load}/>}
   </section>;
  }
 
@@ -428,7 +428,7 @@ export default function GradesView({g,compact=false,previewUserId,onOpenProfile,
     <footer className="gradesDebriefFooter"><div aria-live="polite"><strong>{canWriteDebrief?debrief.trim().length+' знаков':analysisWindowNote}</strong><span>Минимум 40 знаков для отправки</span></div><button type="button" className="primary" disabled={!canWriteDebrief||busy||debrief.trim().length<40} onClick={()=>void submitDebrief()}>{busy?'Сохранение…':'Сдать / обновить разбор'}</button></footer>
    </section>}
 
-  {selected&&selectedScope.current===loadScope&&<AssessmentModal g={g} assessment={assessment} selected={selected} student={selectedStudent} evidence={evidence} runs={runs} loading={loadingEvidence} teacher={teacher} selectedDebrief={selectedDebrief} editScore={editScore} setEditScore={setEditScore} note={note} setNote={setNote} busy={busy} close={()=>{evidenceRequest.current++;setSelected(null)}} ensureDraft={ensureDraft} recalc={recalc} finalize={finalize} reopen={reopen}/>}
+  {selected&&selectedScope.current===loadScope&&<AssessmentModal g={g} assessment={assessment} selected={selected} student={selectedStudent} evidence={evidence} runs={runs} loading={loadingEvidence} teacher={teacher} selectedDebrief={selectedDebrief} editScore={editScore} setEditScore={setEditScore} note={note} setNote={setNote} busy={busy} close={()=>{evidenceRequest.current++;setSelected(null)}} ensureDraft={ensureDraft} recalc={recalc} finalize={finalize} reopen={reopen} onVsn2Approved={load}/>}
  </div>;
 }
 
@@ -461,7 +461,7 @@ function AssessmentModal(p:any){
    <div className="gradeEvidenceHead"><div><small>ЛИЧНЫЙ АНАЛИЗ</small><h3>Анализ этапа студента</h3></div></div>
    {loading?<p>Загрузка анализа…</p>:selectedDebrief?<p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{selectedDebrief}</p>:<p>Анализ этапа ещё не отправлен.</p>}
   </section>}
-  {teacher&&a?.status==='draft'&&<Vsn2ReviewPanel key={a.id} assessmentId={a.id}/>}
+  {teacher&&a?.status==='draft'&&<Vsn2ReviewPanel key={a.id} assessmentId={a.id} onApproved={p.onVsn2Approved}/>}
   {canSeeEvidence&&<section className="gradeEvidence"><div className="gradeEvidenceHead"><div><small>ДОКАЗАТЕЛЬСТВА</small><h3>Все зафиксированные действия на этапе</h3></div></div>{loading?<div className="emptyState">Собираю данные…</div>:evidence?<Evidence evidence={evidence}/>:<div className="emptyState">Доказательства ещё не загружены.</div>}</section>}
   {!canSeeEvidence&&<div className="gradePrivacy">Подробные тексты и действия доступны только самому студенту и преподавателю.</div>}
  </article></div>;

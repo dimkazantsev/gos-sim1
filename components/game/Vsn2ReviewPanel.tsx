@@ -20,6 +20,7 @@ type Review={
 };
 type PersonalEvidence={key:string;label:string;at:string};
 type Preview={
+ can_approve:boolean;
  proposed_total:number|null;applicability_options:{cases:boolean;duties:boolean;quiz:boolean};
  personal_evidence:{items:PersonalEvidence[];truncated:boolean};
  total:number|null;strategy:number|null;debrief:number|null;
@@ -33,7 +34,7 @@ const statuses:{value:DutyStatus;label:string}[]=[
 ];
 const component=(n:number|null,weight:number)=>n===null?'Не определено':formatGradeScore(n*weight)+' / '+formatGradeScore(weight);
 
-export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
+export default function Vsn2ReviewPanel({assessmentId,onApproved}:{assessmentId:string;onApproved:()=>Promise<void>}){
  const [data,setData]=useState<Preview|null>(null);
  const [items,setItems]=useState<Duty[]>([]);
  const [complete,setComplete]=useState(false);
@@ -45,9 +46,10 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
  const [busy,setBusy]=useState(false);
  const [message,setMessage]=useState('');
  const [loaded,setLoaded]=useState(false);
+ const [policyConfirmed,setPolicyConfirmed]=useState(false);
 
  function apply(p:Preview|null){
-  setData(p);setLoaded(true);
+  setData(p);setLoaded(true);setPolicyConfirmed(false);
   if(!p)return;
   const r=p.review;
   setItems(r.duty_items);setComplete(r.duties_complete);setApplicability(r.applicability||{});
@@ -96,9 +98,22 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
   finally{setBusy(false);}
  }
 
+ const saved=data?.review;
+ const same=(x:unknown,y:unknown)=>JSON.stringify(x)===JSON.stringify(y);
+ const clean=!!saved&&same(items,saved.duty_items)&&complete===saved.duties_complete&&same(applicability,saved.applicability||{})&&same(rubric.strategy,saved.rubric?.strategy||blank())&&same(rubric.debrief,saved.rubric?.debrief||blank())&&strategyReason.trim()===(saved.strategy_reason||'')&&debriefReason.trim()===(saved.debrief_reason||'');
+ async function approve(){
+  if(!data?.can_approve||data.proposed_total===null||!data.review.reviewed_at||!clean||!policyConfirmed)return;
+  setBusy(true);setMessage('');
+  try{
+   const r=await supabase.rpc('approve_vsn2_review',{p_assessment_id:assessmentId,p_expected_reviewed_at:data.review.reviewed_at,p_expected_total:data.proposed_total,p_policy_confirmed:true});
+   if(r.error){setMessage(r.error.message);return;}
+   setMessage('Оценка ВСН 2.0 утверждена.');await onApproved();
+  }catch{setMessage('Не удалось подтвердить состояние. Проверьте Ведомость перед повтором.');}
+  finally{setBusy(false);}
+ }
  return <section className="gradeEvidence" aria-label="Проверочный расчёт ВСН 2.0">
   <div className="gradeEvidenceHead"><div><small>ВСН 2.0 · ПРОВЕРОЧНЫЙ РЕЖИМ</small><h3>Персональная проверка</h3></div></div>
-  <p>Этот расчёт не изменяет итоговую или автоматическую оценку. Неизвестные сведения не считаются нарушениями.</p>
+  <p>Проверка не изменяет оценку до отдельного утверждения преподавателем. Неизвестные сведения не считаются нарушениями.</p>
   {!data&&<button type="button" disabled={busy} onClick={()=>void load()}>{busy?'Загрузка…':'Открыть проверочный расчёт'}</button>}
   {loaded&&!data&&<p>Проверка недоступна: окно оценки закрыто или участник недоступен.</p>}
   {data&&<>
@@ -112,7 +127,7 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
    <section className="gradeApproval">
     <details>
      <summary>Предлагаемый порядок неприменимых компонентов</summary>
-     <p>Вес перераспределяется только внутри правового балла. Неизвестные сведения не исключаются. Этот вариант не утверждён и не применяется к Ведомости.</p>
+     <p>Вес перераспределяется только внутри правового балла. Неизвестные сведения не исключаются. Вариант применяется к Ведомости только при отдельном явном подтверждении методики и утверждении оценки.</p>
      {([{key:'cases',label:'Не назначены ситуации',allowed:data.applicability_options?.cases},
         {key:'duties',label:'Нет доступных личных обязанностей',allowed:complete&&data.duties.votes_due===0&&items.every(x=>x.status==='not_applicable')},
         {key:'quiz',label:'Не назначен Блиц',allowed:data.applicability_options?.quiz}] as const).map(x=>
@@ -151,6 +166,7 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
     <label>Обоснование разбора: причины, интересы, институты, результат, политические последствия<textarea rows={3} maxLength={2000} value={debriefReason} disabled={busy||!data.debrief_source} onChange={e=>setDebriefReason(e.target.value)}/></label>
     {!data.debrief_source&&<p>Нет сохранённого разбора для проверки.</p>}
     <div><button type="button" className="primary" disabled={busy||!valid} onClick={()=>void save()}>Сохранить проверку</button></div>
+    {data.can_approve&&data.proposed_total!==null&&data.review.reviewed_at&&clean&&<div><p>Итог до предусмотренных правилами снижений: {formatGradeScore(data.proposed_total)} / 3.</p><label><input type="checkbox" checked={policyConfirmed} disabled={busy} onChange={e=>setPolicyConfirmed(e.target.checked)}/> Подтверждаю методику ВСН 2.0 для этой оценки, включая перераспределение веса только внутри правового критерия при подтверждённой неприменимости.</label><button type="button" className="primary" disabled={busy||!policyConfirmed} onClick={()=>void approve()}>Утвердить оценку ВСН 2.0</button></div>}
    </section>
   </>}
   {message&&<p role="status">{message}</p>}
