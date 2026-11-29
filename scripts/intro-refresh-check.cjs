@@ -50,7 +50,7 @@ function harness(g,storage=new Map(),rpc=async()=>({error:null})){
   }
   return new Proxy({__esModule:true,default:tag(path.basename(request))},{get:(object,key)=>key in object?object[key]:tag(String(key))});
  }
- context=vm.createContext({console,window:win,document:doc,navigator:{onLine:true},localStorage:win.localStorage,sessionStorage:win.localStorage,Date,Promise,Map,Set,Object,Math,setInterval:()=>++clock,clearInterval:noop,setTimeout:(fn)=>{const id=++clock;timers.set(id,fn);return id},clearTimeout:id=>timers.delete(id),requestAnimationFrame:fn=>{fn();return++clock},cancelAnimationFrame:noop});
+ context=vm.createContext({console,window:win,document:doc,navigator:{onLine:true},localStorage:win.localStorage,sessionStorage:win.localStorage,URL,URLSearchParams,Date,Promise,Map,Set,Object,Math,setInterval:()=>++clock,clearInterval:noop,setTimeout:(fn)=>{const id=++clock;timers.set(id,fn);return id},clearTimeout:id=>timers.delete(id),requestAnimationFrame:fn=>{fn();return++clock},cancelAnimationFrame:noop});
  const module={exports:{}};vm.runInContext('(function(require,module,exports){'+code+'\n})',context)(requireFor,module,module.exports);
  function render(){cursor=0;dirty=false;tree=module.exports.default({gameId:g.game?.id||'game-a'});while(pending.length)pending.shift()();return tree;}
  async function flush(){for(let i=0;i<12;i++){render();await Promise.resolve();await Promise.resolve();await Promise.resolve();if(!dirty)break;}return tree;}

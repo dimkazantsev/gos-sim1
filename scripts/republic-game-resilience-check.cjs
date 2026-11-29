@@ -314,8 +314,13 @@ function harness({effects=false,compiledCode=code}={}){
 async function main(){
  const failures=[];
  async function check(name,fn){try{await fn();console.log('PASS '+name);}catch(error){failures.push(name);console.error('FAIL '+name+': '+error.message);}}
- await check('Newer full refresh survives a late response from the same game',async()=>{
-  const h=harness(),old=h.hold('games');const first=h.render().refresh();await tick();h.setRevision(2);await h.render().refresh();assert.equal(h.render().game.current_round,2);old.resolve();await first;assert.equal(h.render().game.current_round,2);h.dispose();
+ await check('Concurrent identity reads coalesce; a subsequent refresh is authoritative',async()=>{
+  const h=harness(),old=h.hold('games');try{
+   const first=h.render().refresh();await tick();h.setRevision(2);const second=h.render().refresh();await tick();
+   assert.equal(h.rpcCount('get_my_game_identity'),1,'Concurrent refresh must share only the pending identity read');
+   old.resolve();await Promise.all([first,second]);assert.equal(h.render().game.current_round,1);
+   await h.render().refresh();assert.equal(h.render().game.current_round,2);assert.equal(h.rpcCount('get_my_game_identity'),2);
+  }finally{old.resolve();h.dispose();}
  });
  await check('Realtime waits for previous room removal before constructing a replacement',async()=>{
   const h=harness({effects:true});
