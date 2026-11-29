@@ -16,7 +16,7 @@ assert(profile.includes('Всего баллов: {scoreTotalLabel}'),'Main chip
 assert(profile.includes('<dt>Сумма баллов</dt><dd>{scoreTotalLabel}</dd>'),'Profile details must agree');
 assert(profile.includes("aria-label={'Сумма баллов: '+scoreTotalLabel}"),'Public stages breakdown must agree');
 assert(!profile.includes('avg.toFixed(2)'),'Remove stale average from profile summaries');
-assert(grades.includes('const selected=rows.filter(a=>a.user_id===student.user_id),sum=selected.reduce((v,a)=>v+(shownScore(a)??0),0);'),'Stay consistent with journal sum');
+assert(grades.includes('const score=shownScore(a);')&&grades.includes('stats.sum+=score;stats.graded++')&&grades.includes('totals.set(a.user_id,stats)'),'Journal uses the same one-score-per-participant aggregation');
 assert(grades.includes("a.status==='final'?(a.final_score??a.auto_score):a.auto_score"),'Journal has same approved-first policy');
 assert(profile.includes(".eq('user_id',userId)"),'Filter public RPC response to the selected participant');
 assert(profile.includes('useGameTableSync(scoresFromGrades||!!previewAchievementsUserId?undefined:game?.id'),'Own student profile reuses compact grades; generic preview never sends its non-UUID sentinel to the public RPC');

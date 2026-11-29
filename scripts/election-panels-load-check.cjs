@@ -19,7 +19,7 @@ function realm(kind,old=false,{hidden=false,subscription='immediate',secretTrans
  const hooks=[],effects=[],timers=new Map(),channels=new Set(),held=[],heldMutations=[],errors=[],failures=new Set(),counts=new Map(),starts=[];
  const listeners={window:new Map(),document:new Map()},same=(a,b)=>a&&b&&a.length===b.length&&a.every((v,i)=>Object.is(v,b[i]));
  const react={
-  useState(value){const i=cursor++;if(!hooks[i])hooks[i]={value:typeof value==='function'?value():value};return[hooks[i].value,v=>{if(kind==='deadline'&&i===(old?8:10))clockUpdates++;hooks[i].value=typeof v==='function'?v(hooks[i].value):v}]},
+  useState(value){const i=cursor++;if(!hooks[i])hooks[i]={value:typeof value==='function'?value():value};return[hooks[i].value,v=>{if(kind==='deadline'&&i===(old?8:11))clockUpdates++;hooks[i].value=typeof v==='function'?v(hooks[i].value):v}]},
   useRef(value){const i=cursor++;if(!hooks[i])hooks[i]={current:value};return hooks[i]},
   useMemo(fn,deps){const i=cursor++;if(!hooks[i]||!same(hooks[i].deps,deps))hooks[i]={deps,value:fn()};return hooks[i].value},
   useEffect(fn,deps){const i=cursor++;if(!hooks[i]||!same(hooks[i].deps,deps)){hooks[i]?.cleanup?.();hooks[i]={deps};effects.push(()=>{hooks[i].cleanup=fn()})}}
