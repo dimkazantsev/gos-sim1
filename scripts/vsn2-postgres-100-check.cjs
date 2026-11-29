@@ -143,7 +143,7 @@ async function checkNegotiations(){
  "create function private.is_game_member(g uuid) returns boolean language sql stable as $qa$select exists(select 1 from game_members where game_id=g and user_id=auth.uid())$qa$;",
  "create function private.is_game_teacher(g uuid) returns boolean language sql stable as $qa$select exists(select 1 from game_members where game_id=g and user_id=auth.uid() and kind='teacher')$qa$;",
  "create function private.party_led_by(g uuid,u uuid) returns uuid language sql stable as $qa$select id from game_parties where game_id=g and leader_user_id=u$qa$;",
- "create function private.role_is_available(g uuid,u uuid) returns boolean language sql stable as $select u<>'"+uid(4)+"'::uuid$;",
+ "create function private.role_is_available(g uuid,u uuid) returns boolean language sql stable as $qa$select u<>'"+uid(4)+"'::uuid$qa$;",
  take(proofs,/create function private\.vsn2_record_personal_action[\s\S]*?\$record\$;/i),
  "alter table private.vsn2_personal_action_proofs add constraint vsn2_personal_action_proofs_stage_no_check check(stage_no in (1,6,10,14));",
  negotiations,
