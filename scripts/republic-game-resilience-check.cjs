@@ -75,7 +75,20 @@ function harness({effects=false,compiledCode=code}={}){
     }catch(error){reject(error);}}
    };return query;
   },
-  rpc:async(name,args)=>{
+  rpc(name,args){
+   // Match the real PostgREST lazy thenable, including AbortSignal support.
+   let promise,signal;
+   const run=()=>promise??=(async()=>{
+    if(signal?.aborted&&!ignoreAbort)throw new Error('simulated abort');
+    const read=supabase.rpcImpl(name,args);
+    if(!signal||ignoreAbort)return read;
+    let onAbort;
+    try{return await Promise.race([read,new Promise((_,fail)=>{onAbort=()=>fail(new Error('simulated abort'));signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort();})]);}
+    finally{if(onAbort)signal.removeEventListener('abort',onAbort);}
+   })();
+   return{abortSignal(value){signal=value;signal.addEventListener('abort',()=>{aborted++},{once:true});return this;},then(resolve,reject){return run().then(resolve,reject);}};
+  },
+  rpcImpl:async(name,args)=>{
    requests++;
    started.set('rpc:'+name,(started.get('rpc:'+name)||0)+1);
    if(rpcFailures.has(name))return{data:null,error:{code:rpcFailures.get(name),message:'simulated RPC failure '+name}};

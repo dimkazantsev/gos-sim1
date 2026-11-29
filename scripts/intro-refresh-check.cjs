@@ -18,11 +18,12 @@ function gameState(user='user-a',game='game-a'){
 function harness(g,storage=new Map(),rpc=async()=>({error:null})){
  const slots=[],pending=[],timers=new Map(),listeners=new Map();let cursor=0,dirty=false,tree,clock=0;
  const react={useState(value){const i=cursor++;if(!slots[i])slots[i]={value:typeof value==='function'?value():value};return[slots[i].value,next=>{const v=typeof next==='function'?next(slots[i].value):next;if(!Object.is(v,slots[i].value)){slots[i].value=v;dirty=true;}}];},useRef(value){const i=cursor++;return(slots[i]??={value:{current:value}}).value;},useEffect(effect,deps){const i=cursor++,old=slots[i];if(!old||!deps||deps.some((v,j)=>!Object.is(v,old.deps?.[j]))){slots[i]={deps,cleanup:old?.cleanup};pending.push(()=>{slots[i].cleanup?.();slots[i].cleanup=effect();});}},useMemo(fn){cursor++;return fn();},useCallback(fn){cursor++;return fn;}};
+ react.useLayoutEffect=react.useEffect;
  const tags=new Map();function tag(name){if(!tags.has(name))tags.set(name,Object.assign(noop.bind(null),{displayName:name}));return tags.get(name);}
  const chain={select(){return this},eq(){return this},then(resolve){return Promise.resolve({count:0,error:null}).then(resolve)}};
  const channel={on(){return this},subscribe(){return this}};
  const supabase={from(){return Object.create(chain)},channel(){return Object.create(channel)},removeChannel:async()=>{},rpc};
- const win={matchMedia:()=>({matches:true}),localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,String(value)),removeItem:key=>storage.delete(key)},addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name,fn)=>{if(listeners.get(name)===fn)listeners.delete(name)},location:{reload:noop}};
+ const win={matchMedia:()=>({matches:true}),localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,String(value)),removeItem:key=>storage.delete(key)},addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name,fn)=>{if(listeners.get(name)===fn)listeners.delete(name)},location:{reload:noop,pathname:'/game/'+g.game.id,search:'',hash:''},history:{state:null,pushState(value){this.state=value;},replaceState(value){this.state=value;},go:noop}};
  const doc={addEventListener:noop,removeEventListener:noop,getElementById:()=>({focus:noop}),visibilityState:'visible'};
  const jsx=(type,props)=>({type,props:props||{}});
  const loaded=new Map();let context;
@@ -42,13 +43,14 @@ function harness(g,storage=new Map(),rpc=async()=>({error:null})){
   if(request==='@/lib/supabase')return{supabase};
   if(request==='./ui/useDialog')return{useDialog:()=>({current:null})};
   if(request==='./game/constants')return{initials:()=> 'ТУ'};
-  if(request==='./game/introProgress'||request==='./game/useSavedGameState'||request==='./game/stageRoles'){
+  if(request==='./game/introProgress'||request==='./game/useSavedGameState'||request==='./game/stageRoles'||request==='./game/useBrowserSectionHistory'||request==='./browserSectionHistory'){
+   if(request==='./browserSectionHistory')request='./game/browserSectionHistory';
    if(!loaded.has(request)){const file=path.join(root,'components',request.slice(2)+'.ts');const m={exports:{}};const js=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;vm.runInContext('(function(require,module,exports){'+js+'\n})',context)(requireFor,m,m.exports);loaded.set(request,m.exports);}
    return loaded.get(request);
   }
   return new Proxy({__esModule:true,default:tag(path.basename(request))},{get:(object,key)=>key in object?object[key]:tag(String(key))});
  }
- context=vm.createContext({console,window:win,document:doc,navigator:{onLine:true},localStorage:win.localStorage,Date,Promise,Map,Set,Object,Math,setInterval:()=>++clock,clearInterval:noop,setTimeout:(fn)=>{const id=++clock;timers.set(id,fn);return id},clearTimeout:id=>timers.delete(id),requestAnimationFrame:fn=>{fn();return++clock},cancelAnimationFrame:noop});
+ context=vm.createContext({console,window:win,document:doc,navigator:{onLine:true},localStorage:win.localStorage,sessionStorage:win.localStorage,Date,Promise,Map,Set,Object,Math,setInterval:()=>++clock,clearInterval:noop,setTimeout:(fn)=>{const id=++clock;timers.set(id,fn);return id},clearTimeout:id=>timers.delete(id),requestAnimationFrame:fn=>{fn();return++clock},cancelAnimationFrame:noop});
  const module={exports:{}};vm.runInContext('(function(require,module,exports){'+code+'\n})',context)(requireFor,module,module.exports);
  function render(){cursor=0;dirty=false;tree=module.exports.default({gameId:g.game?.id||'game-a'});while(pending.length)pending.shift()();return tree;}
  async function flush(){for(let i=0;i<12;i++){render();await Promise.resolve();await Promise.resolve();await Promise.resolve();if(!dirty)break;}return tree;}
