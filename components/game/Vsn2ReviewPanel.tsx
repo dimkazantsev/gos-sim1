@@ -2,12 +2,18 @@
 
 import {useState} from 'react';
 import {supabase} from '@/lib/supabase';
-import {formatGradeScore,parseTeacherGradeInput} from '@/lib/gradeScore';
+import {formatGradeScore} from '@/lib/gradeScore';
 
 type DutyStatus='fulfilled'|'unfulfilled'|'not_applicable'|'unknown';
 type Duty={key:string;reason:string;status:DutyStatus};
 type Applicability={cases?:boolean;duties?:boolean;quiz?:boolean;reason?:string};
+type RubricValue=0|1|2|null;
+type Rubric={strategy:RubricValue[];debrief:RubricValue[]};
+const blank=():RubricValue[]=>[null,null,null,null,null];
+const totalOf=(x:RubricValue[])=>x.length===5&&x.every(v=>v!==null)?x.reduce<number>((a,v)=>a+(v??0),0)/10:null;
+const rubricLabels={strategy:['Цель','Интересы сторон','Альтернативы и выбор','Ресурсы и реализуемость','Риски и последствия'],debrief:['Причины','Интересы','Институты и полномочия','Объяснение результата','Политические последствия']};
 type Review={
+ rubric?:Partial<Rubric>;
  applicability:Applicability;
  duty_items:Duty[];duties_complete:boolean;strategy:number|null;strategy_reason:string|null;
  debrief:number|null;debrief_reason:string|null;debrief_id:string|null;debrief_revision:string|null;reviewed_at:string|null;
@@ -25,8 +31,6 @@ const statuses:{value:DutyStatus;label:string}[]=[
  {value:'unknown',label:'Не подтверждено'}, {value:'fulfilled',label:'Исполнено'},
  {value:'unfulfilled',label:'Не исполнено'}, {value:'not_applicable',label:'Не применимо'}
 ];
-const inputScore=(s:string)=>s.trim()===''?null:parseTeacherGradeInput(s);
-const validScore=(s:string)=>{const n=inputScore(s);return s.trim()===''||(n!==null&&n<=1);};
 const component=(n:number|null,weight:number)=>n===null?'Не определено':formatGradeScore(n*weight)+' / '+formatGradeScore(weight);
 
 export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
@@ -34,9 +38,9 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
  const [items,setItems]=useState<Duty[]>([]);
  const [complete,setComplete]=useState(false);
  const [applicability,setApplicability]=useState<Applicability>({});
- const [strategy,setStrategy]=useState('');
+ const [rubric,setRubric]=useState<Rubric>({strategy:blank(),debrief:blank()});
+ const strategy=totalOf(rubric.strategy),debrief=totalOf(rubric.debrief);
  const [strategyReason,setStrategyReason]=useState('');
- const [debrief,setDebrief]=useState('');
  const [debriefReason,setDebriefReason]=useState('');
  const [busy,setBusy]=useState(false);
  const [message,setMessage]=useState('');
@@ -47,10 +51,10 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
   if(!p)return;
   const r=p.review;
   setItems(r.duty_items);setComplete(r.duties_complete);setApplicability(r.applicability||{});
-  setStrategy(formatGradeScore(r.strategy)==='—'?'':formatGradeScore(r.strategy));
-  setStrategyReason(r.strategy_reason||'');
   const current=p.debrief_source&&r.debrief_id===p.debrief_source.id&&r.debrief_revision===p.debrief_source.revision;
-  setDebrief(current&&r.debrief!==null?formatGradeScore(r.debrief):'');
+  setRubric({strategy:r.rubric?.strategy||blank(),debrief:current?r.rubric?.debrief||blank():blank()});
+  setStrategyReason(r.strategy_reason||'');
+
   setDebriefReason(current?r.debrief_reason||'':'');
  }
 
@@ -68,9 +72,8 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
   setComplete(false);
  }
  const keys=items.map(x=>x.key.trim().toLowerCase());
- const valid=validScore(strategy)&&validScore(debrief)
-  &&(strategy.trim()===''||strategyReason.trim().length>0)
-  &&(debrief.trim()===''||(!!data?.debrief_source&&debriefReason.trim().length>0))
+ const valid=(strategy===null||strategyReason.trim().length>0)
+  &&(debrief===null||(!!data?.debrief_source&&debriefReason.trim().length>0))
   &&items.every(x=>x.key.trim()&&x.reason.trim()&&!x.key.trim().toLowerCase().startsWith('vote:'))
   &&new Set(keys).size===keys.length&&(!complete||items.every(x=>x.status!=='unknown'))
   &&(!(applicability.cases||applicability.duties||applicability.quiz)||!!applicability.reason?.trim());
@@ -78,14 +81,14 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
   if(!valid||!data)return;
   setBusy(true);setMessage('');
   try{
-   const ds=inputScore(debrief);
+   const ds=debrief;
    const r=await supabase.rpc('save_vsn2_review',{
     p_assessment_id:assessmentId,p_duty_items:items,p_duties_complete:complete,
-    p_strategy:inputScore(strategy),p_strategy_reason:strategyReason.trim()||null,
+    p_strategy:strategy,p_strategy_reason:strategyReason.trim()||null,
     p_debrief:ds,p_debrief_reason:debriefReason.trim()||null,
     p_debrief_id:ds===null?null:data.debrief_source?.id,
     p_debrief_revision:ds===null?null:data.debrief_source?.revision,
-    p_expected_reviewed_at:data.review.reviewed_at,p_applicability:applicability
+    p_expected_reviewed_at:data.review.reviewed_at,p_applicability:applicability,p_rubric:rubric
    });
    if(r.error){setMessage(r.error.message);return;}
    apply(r.data as Preview|null);setMessage('Проверка сохранена. Ведомость не изменена.');
@@ -140,9 +143,11 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
     <button type="button" disabled={busy||items.length>=200} onClick={()=>{setItems(prev=>[...prev,{key:'',reason:'',status:'unknown'}]);setComplete(false);}}>Добавить обязанность</button>
     <label><input type="checkbox" checked={complete} disabled={busy} onChange={e=>setComplete(e.target.checked)}/> Подтверждён полный перечень доступных персональных обязанностей</label>
     <p>Предлагаемая шкала содержательной оценки: 0 — критерий не раскрыт; 0,1 — раскрыт частично; 0,2 — раскрыт аргументированно. Пять признаков по каждому направлению, до 1 балла. Преподаватель проверяет фактический смысл, а не длину текста или наличие слов.</p>
-    <label>Стратегия и интересы (0–1)<input type="text" inputMode="decimal" maxLength={4} value={strategy} disabled={busy} aria-invalid={!validScore(strategy)} onChange={e=>setStrategy(e.target.value)}/></label>
+    <strong>Стратегия и интересы: {component(strategy,1)}</strong>
+    {rubricLabels.strategy.map((label,i)=><label key={label}>{label}<select value={rubric.strategy[i]??''} disabled={busy} onChange={e=>{const v=e.target.value;setRubric(r=>({...r,strategy:r.strategy.map((x,j)=>j===i?(v===''?null:Number(v) as RubricValue):x)}));}}><option value="">Не проверено</option><option value="0">0 — не раскрыто</option><option value="1">0,10 — частично</option><option value="2">0,20 — аргументированно</option></select></label>)}
     <label>Обоснование стратегии: цели, интересы, альтернативы, ресурсы, риски и последствия<textarea rows={3} maxLength={2000} value={strategyReason} disabled={busy} onChange={e=>setStrategyReason(e.target.value)}/></label>
-    <label>Разбор этапа (0–1)<input type="text" inputMode="decimal" maxLength={4} value={debrief} disabled={busy||!data.debrief_source} aria-invalid={!validScore(debrief)} onChange={e=>setDebrief(e.target.value)}/></label>
+    <strong>Разбор этапа: {component(debrief,1)}</strong>
+    {data.debrief_source&&rubricLabels.debrief.map((label,i)=><label key={label}>{label}<select value={rubric.debrief[i]??''} disabled={busy} onChange={e=>{const v=e.target.value;setRubric(r=>({...r,debrief:r.debrief.map((x,j)=>j===i?(v===''?null:Number(v) as RubricValue):x)}));}}><option value="">Не проверено</option><option value="0">0 — не раскрыто</option><option value="1">0,10 — частично</option><option value="2">0,20 — аргументированно</option></select></label>)}
     <label>Обоснование разбора: причины, интересы, институты, результат, политические последствия<textarea rows={3} maxLength={2000} value={debriefReason} disabled={busy||!data.debrief_source} onChange={e=>setDebriefReason(e.target.value)}/></label>
     {!data.debrief_source&&<p>Нет сохранённого разбора для проверки.</p>}
     <div><button type="button" className="primary" disabled={busy||!valid} onClick={()=>void save()}>Сохранить проверку</button></div>
