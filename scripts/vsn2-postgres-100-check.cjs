@@ -11,6 +11,7 @@ const rollout=fs.readFileSync('supabase/migrations/20261129180000_vsn2_new_stage
 const ordering=fs.readFileSync('supabase/migrations/20261129190000_vsn2_pin_before_calculation.sql','utf8');
 const proofs=fs.readFileSync('supabase/migrations/20261129200000_vsn2_personal_action_proofs.sql','utf8');
 const negotiations=fs.readFileSync('supabase/migrations/20261130003000_vsn2_negotiation_evidence.sql','utf8');
+const committee=fs.readFileSync('supabase/migrations/20261130004000_vsn2_committee_municipal_duties.sql','utf8');
 const rubric=fs.readFileSync('supabase/migrations/20261129120000_vsn2_review_and_shadow_total.sql','utf8');
 const take=(s,re)=>{const m=s.match(re);assert(m,'Production function missing');return m[0];};
 function sql(s){return new Promise((resolve,reject)=>{const p=spawn('psql',['-X','-A','-t','-q','-v','ON_ERROR_STOP=1','-f','-'],{env});let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);p.on('error',reject);p.on('close',n=>n===0?resolve(out.trim()):reject(Error(err.slice(-3000))));p.stdin.on('error',e=>{if(e.code!=='EPIPE')reject(e)});p.stdin.end(s);});}
@@ -61,7 +62,7 @@ take(src,/create function private\.vsn2_missing_timely_debrief[\s\S]*?\$missing\
 take(tracked,/create function private\.vsn2_student_eligible_throughout[\s\S]*?\$eligible\$;/i),
 'create table private.vsn2_personal_action_proofs(game_id uuid,stage_no int,user_id uuid,duty_key text,label text,alias text,occurred_at timestamptz,primary key(game_id,stage_no,user_id,duty_key));',
 take(proofs,/create function private\.vsn2_role_unrestricted_throughout[\s\S]*?\$restriction\$;/i),
-take(negotiations,/create or replace function private\.vsn2_tracked_duty_statuses[\s\S]*?\$function\$;/i),
+take(committee,/create or replace function private\.vsn2_tracked_duty_statuses[\s\S]*?\$function\$;/i),
 take(rubric,/create function private\.vsn2_rubric_total[\s\S]*?\$rubric\$;/i),
 take(rubric,/create function private\.vsn2_proposed_normalized_total[\s\S]*?\$normalize\$;/i),
 "insert into private.vsn2_authority_epoch values ('"+start+"','"+start+"');",
@@ -132,20 +133,31 @@ async function checkNegotiations(){
  const partyA='00000000-0000-4000-8000-000000000010',partyB='00000000-0000-4000-8000-000000000011';
  const asUser=(i,statement)=>"select set_config('request.jwt.claim.sub','"+uid(i)+"',false);"+statement;
  await sql([
- "create schema auth;create function auth.uid() returns uuid language sql stable as $select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$;",
+ "create schema auth;create function auth.uid() returns uuid language sql stable as $qa$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$qa$;",
  "alter table game_stages add column deadline timestamptz;",
  "alter table game_votes add column voting_mode text;",
  "create table game_members(game_id uuid,user_id uuid,kind text,roster_archived_at timestamptz);",
  "create table game_parties(id uuid primary key,game_id uuid,leader_user_id uuid);",
  "create table party_agreements(id uuid primary key default gen_random_uuid(),game_id uuid,proposer_party_id uuid,counterparty_party_id uuid,title text,terms text,target_vote_id uuid,proposer_choice text,counterparty_choice text,created_by uuid,created_at timestamptz default now(),status text default 'proposed',accepted_by uuid,accepted_at timestamptz,resolved_at timestamptz);",
  "create table game_events(game_id uuid,round_no int,category text,severity text,title text,body text,created_by uuid);",
- "create function private.is_game_member(g uuid) returns boolean language sql stable as $select exists(select 1 from game_members where game_id=g and user_id=auth.uid())$;",
- "create function private.is_game_teacher(g uuid) returns boolean language sql stable as $select exists(select 1 from game_members where game_id=g and user_id=auth.uid() and kind='teacher')$;",
- "create function private.party_led_by(g uuid,u uuid) returns uuid language sql stable as $select id from game_parties where game_id=g and leader_user_id=u$;",
+ "create function private.is_game_member(g uuid) returns boolean language sql stable as $qa$select exists(select 1 from game_members where game_id=g and user_id=auth.uid())$qa$;",
+ "create function private.is_game_teacher(g uuid) returns boolean language sql stable as $qa$select exists(select 1 from game_members where game_id=g and user_id=auth.uid() and kind='teacher')$qa$;",
+ "create function private.party_led_by(g uuid,u uuid) returns uuid language sql stable as $qa$select id from game_parties where game_id=g and leader_user_id=u$qa$;",
  "create function private.role_is_available(g uuid,u uuid) returns boolean language sql stable as $select u<>'"+uid(4)+"'::uuid$;",
  take(proofs,/create function private\.vsn2_record_personal_action[\s\S]*?\$record\$;/i),
  "alter table private.vsn2_personal_action_proofs add constraint vsn2_personal_action_proofs_stage_no_check check(stage_no in (1,6,10,14));",
  negotiations,
+ "create table institution_units(id uuid primary key,game_id uuid,unit_kind text,head_user_id uuid,mandate_capacity int);",
+ "create table institution_assignments(id uuid primary key default gen_random_uuid(),game_id uuid,unit_id uuid,unit_kind text,user_id uuid,party_id uuid,mandates_allocated int,created_by uuid,created_at timestamptz default now(),assignment_role text,unique(unit_id,user_id));",
+ "create function private.is_game_observer(g uuid) returns boolean language sql stable as $qa$select false$qa$;",
+ "create function private.member_party_id(g uuid,u uuid) returns uuid language sql stable as $qa$select id from game_parties where game_id=g and leader_user_id=u$qa$;",
+ "create function private.gd_member_capacity(g uuid,u uuid) returns integer language sql stable as $qa$select 10$qa$;",
+ "create function public.get_committee_matrix(g uuid) returns jsonb language sql stable as $qa$select coalesce(jsonb_agg(jsonb_build_object('unit_id',u.id,'party_id',p.id,'quota',10)),'[]'::jsonb) from institution_units u join game_parties p using(game_id) where u.game_id=g$qa$;",
+ "alter table game_members add column role_title text;",
+ "alter table municipal_mayor_elections add column winner_user_id uuid;",
+ "create table municipal_districts(id uuid primary key,game_id uuid,title text,head_user_id uuid);",
+ "create table municipal_district_members(game_id uuid,district_id uuid,user_id uuid,assignment_role text,created_by uuid);",
+ committee,
  "insert into game_members values ('"+game+"','"+uid(1)+"','student',null),('"+game+"','"+uid(2)+"','student',null),('"+game+"','"+uid(3)+"','teacher',null),('"+game+"','"+uid(4)+"','student',null);",
  "insert into game_parties values ('"+partyA+"','"+game+"','"+uid(1)+"'),('"+partyB+"','"+game+"','"+uid(2)+"');"
  ].join('\n'));
@@ -172,6 +184,31 @@ async function checkNegotiations(){
  await sql(asUser(4,"select private.vsn2_record_personal_action('"+game+"',3,'forbidden','Запрещено');"));
  assert.equal(await sql("select count(*) from private.vsn2_personal_action_proofs where game_id='"+game+"' and stage_no=3;"),'4');
  console.log('Negotiation RPC: role, rejection/acceptance, duplicate aliases, version 1 and restricted member verified');
+ // Close the synthetic negotiation stage and open the new, version-2 formation stage.
+ await sql("update game_stages set status='completed' where stage_no=3;update private.vsn2_stage_versions set formula_version=2 where stage_no=4;update game_stages set status='open',opened_at=now()-interval '1 minute' where stage_no=4;");
+ const unit='00000000-0000-4000-8000-000000000020',district='00000000-0000-4000-8000-000000000021';
+ await sql("insert into institution_units values ('"+unit+"','"+game+"','committee','"+uid(1)+"',90);");
+ const allocate=(who,amount)=>"select public.allocate_committee_mandates('"+unit+"','"+uid(who)+"',"+amount+");";
+ await assert.rejects(sql(asUser(2,allocate(1,5))));
+ await sql(asUser(1,allocate(2,5)));
+ await sql(asUser(1,allocate(2,6)));
+ await sql(asUser(3,allocate(1,2)));
+ const duties=(stage,i)=>sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(i)+"',"+stage+",now()-interval '1 hour',now());").then(JSON.parse);
+ assert.equal((await duties(4,1)).filter(x=>x.key==='committee_formation:allocation').length,1);
+ assert.equal((await duties(4,2)).filter(x=>x.key==='committee_formation:allocation').length,0);
+ assert.equal((await duties(4,3)).filter(x=>x.key==='committee_formation:allocation').length,0);
+ await sql("update game_stages set status='completed' where stage_no=4;insert into game_stages(game_id,stage_no,status,opened_at) values ('"+game+"',14,'open',now()-interval '1 minute');update municipal_mayor_elections set status='finished',winner_user_id='"+uid(1)+"' where id='"+mayor+"';insert into municipal_districts values ('"+district+"','"+game+"','Район',null);");
+ const appoint="select public.appoint_municipal_district_head('"+district+"','"+uid(2)+"');";
+ await assert.rejects(sql(asUser(2,appoint)));
+ await sql(asUser(1,appoint));await sql(asUser(1,appoint));await sql(asUser(3,appoint));
+ assert.equal((await duties(14,1)).filter(x=>x.key==='municipal_districts:head_appointment').length,1);
+ assert.equal((await duties(14,2)).filter(x=>x.key==='municipal_districts:head_appointment').length,0);
+ assert.equal((await duties(14,3)).filter(x=>x.key==='municipal_districts:head_appointment').length,0);
+ await sql("insert into formal_document_history(document_id,game_id,actor_id,action,created_at,from_status,to_status) values ('"+election+"','"+game+"','"+uid(1)+"','Заключение комитета зафиксировано и документ передан далее',now(),'committee','council'),('"+election+"','"+game+"','"+uid(1)+"','Заключение комитета: вернуть на доработку',now(),'committee','revision'),('"+election+"','"+game+"','"+uid(2)+"','Заключение комитета: рекомендовано отклонить',now(),'registered','rejected');");
+ const conclusion=(await duties(12,1)).find(x=>x.key==='bill_committee_conclusion:'+election);
+ assert(conclusion);assert.equal(conclusion.aliases.length,2);
+ assert.equal((await duties(12,2)).filter(x=>x.key==='bill_committee_conclusion:'+election).length,0);
+ console.log('Committee formation, mayor appointment and bill conclusion: actor attribution, duplicate prevention and unauthorized paths verified');
 }
 const exercise=i=> "select jsonb_build_object('counts',(select jsonb_agg(jsonb_array_length(private.vsn2_tracked_duty_statuses('"+game+"','"+uid(i)+"',n,'"+start+"','"+end+"')) order by n) from generate_series(1,16)n),'missing',private.vsn2_missing_timely_debrief('"+game+"','"+uid(i)+"',16,'"+end+"'),'rubric',private.vsn2_rubric_total('[2,1,0,2,1]'),'total',private.vsn2_proposed_normalized_total(1,1,1,1,1,1,false,false,false));";
 (async()=>{await sql(fixture);assert.equal(await sql("select private.vsn2_review_after_cutoff('"+game+"',1,'completed'),private.vsn2_review_after_cutoff('"+game+"',2,'completed'),private.vsn2_review_after_cutoff('"+game+"',3,'open'),private.vsn2_review_after_cutoff('"+game+"',4,'completed'),private.vsn2_stage_is_active('"+other+"',2);"),'f|f|f|t|f');assert.equal(await sql("select string_agg(stage_no::text||':'||formula_version::text,',' order by stage_no) from private.vsn2_stage_versions;"),'1:1,2:1,3:2,4:2,16:1');const began=performance.now();const result=await Promise.all(Array.from({length:100},async(_,i)=>{const t=performance.now();const x=JSON.parse(await sql(exercise(i+1)));assert.deepEqual(x.counts,i===0?[1,1,1,1,1,3,1,4,1,2,1,2,1,2,1,1]:[1,0,0,1,0,2,0,0,0,0,0,0,0,1,0,1]);assert.equal(x.missing,i%2!==0);assert.equal(x.rubric,0.6);assert.equal(x.total,3);return performance.now()-t;}));for(const i of [101,102])assert.equal(await sql("select jsonb_array_length(private.vsn2_verified_special_duties('"+game+"','"+uid(i)+"',16,'"+start+"','"+end+"'));"),'0');for(const i of [103,104,105]){const x=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(i)+"',16,'"+start+"','"+end+"');"));assert.deepEqual(x.map(d=>d.status),i===103?['unfulfilled']:[]);}const missed=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(103)+"',6,'"+start+"','"+end+"');"));assert.deepEqual(missed.map(d=>d.status),['unfulfilled','unfulfilled']);const proposal=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(1)+"',2,'"+start+"','"+end+"');"));assert.equal(proposal.length,1);assert.equal(proposal[0].aliases.length,2);const campaign=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(1)+"',7,'"+start+"','"+end+"');"));assert.equal(campaign.length,1);assert.equal(campaign[0].aliases.length,2);const nominees=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(1)+"',9,'"+start+"','"+end+"');"));assert.equal(nominees.length,1);assert.equal(nominees[0].aliases.length,2);const suspended=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(106)+"',16,'"+start+"','"+end+"');"));assert.equal(suspended.length,0);const p=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(1)+"',10,'"+start+"','"+end+"');"));assert.ok(p.some(d=>d.key==='state_programs:'+election+':minister_review'));assert.equal(await sql("select private.vsn2_role_unrestricted_throughout('"+game+"','"+uid(106)+"','"+start+"','"+end+"');"),'f');result.sort((a,b)=>a-b);await checkNegotiations();console.log(JSON.stringify({connections:100,stageChecks:1600,totalMs:Math.round(performance.now()-began),p95Ms:Math.round(result[94]),scope:'real SQL helpers, isolated synthetic data, not full gameplay'}));})().catch(e=>{console.error(e);process.exitCode=1});
