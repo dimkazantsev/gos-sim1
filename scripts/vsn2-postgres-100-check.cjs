@@ -12,6 +12,7 @@ const ordering=fs.readFileSync('supabase/migrations/20261129190000_vsn2_pin_befo
 const proofs=fs.readFileSync('supabase/migrations/20261129200000_vsn2_personal_action_proofs.sql','utf8');
 const negotiations=fs.readFileSync('supabase/migrations/20261130003000_vsn2_negotiation_evidence.sql','utf8');
 const committee=fs.readFileSync('supabase/migrations/20261130004000_vsn2_committee_municipal_duties.sql','utf8');
+const budget=fs.readFileSync('supabase/migrations/20261130005000_vsn2_budget_personal_duties.sql','utf8');
 const rubric=fs.readFileSync('supabase/migrations/20261129120000_vsn2_review_and_shadow_total.sql','utf8');
 const take=(s,re)=>{const m=s.match(re);assert(m,'Production function missing');return m[0];};
 function sql(s){return new Promise((resolve,reject)=>{const p=spawn('psql',['-X','-A','-t','-q','-v','ON_ERROR_STOP=1','-f','-'],{env});let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);p.on('error',reject);p.on('close',n=>n===0?resolve(out.trim()):reject(Error(err.slice(-3000))));p.stdin.on('error',e=>{if(e.code!=='EPIPE')reject(e)});p.stdin.end(s);});}
@@ -60,9 +61,9 @@ const fixture=[
 take(src,/create function private\.vsn2_verified_special_duties[\s\S]*?\$special\$;/i),
 take(src,/create function private\.vsn2_missing_timely_debrief[\s\S]*?\$missing\$;/i),
 take(tracked,/create function private\.vsn2_student_eligible_throughout[\s\S]*?\$eligible\$;/i),
-'create table private.vsn2_personal_action_proofs(game_id uuid,stage_no int,user_id uuid,duty_key text,label text,alias text,occurred_at timestamptz,primary key(game_id,stage_no,user_id,duty_key));',
+'create table private.vsn2_personal_action_proofs(game_id uuid,stage_no int,user_id uuid,duty_key text,label text,alias text,occurred_at timestamptz not null default now(),primary key(game_id,stage_no,user_id,duty_key));',
 take(proofs,/create function private\.vsn2_role_unrestricted_throughout[\s\S]*?\$restriction\$;/i),
-take(committee,/create or replace function private\.vsn2_tracked_duty_statuses[\s\S]*?\$function\$;/i),
+take(budget,/create or replace function private\.vsn2_tracked_duty_statuses[\s\S]*?\$function\$;/i),
 take(rubric,/create function private\.vsn2_rubric_total[\s\S]*?\$rubric\$;/i),
 take(rubric,/create function private\.vsn2_proposed_normalized_total[\s\S]*?\$normalize\$;/i),
 "insert into private.vsn2_authority_epoch values ('"+start+"','"+start+"');",
@@ -158,6 +159,18 @@ async function checkNegotiations(){
  "create table municipal_districts(id uuid primary key,game_id uuid,title text,head_user_id uuid);",
  "create table municipal_district_members(game_id uuid,district_id uuid,user_id uuid,assignment_role text,created_by uuid);",
  committee,
+  "alter table formal_documents add column doc_type text,add column status_code text,add column current_owner_key text,add column body_text text;",
+  "alter table game_votes add column formal_document_id uuid;",
+  "alter table formal_document_history add column from_owner text,add column to_owner text,add column note text;",
+  "create table budget_law_amendment_packs(document_id uuid,status text);",
+  "create table budget_law_amendments(id uuid primary key default gen_random_uuid(),game_id uuid,document_id uuid,author_id uuid,subject_key text,title text,rationale text,competence_note text,from_section text,to_section text,amount numeric,source_revision int,source_calculation jsonb,source_body_text text);",
+  "create table budget_preliminary_reviews(document_id uuid primary key,game_id uuid,documents_compliant boolean,sent_to_all_committees boolean,accounts_chamber_reviewed boolean,committee_conclusion text,decision text,note text,updated_by uuid,updated_at timestamptz);",
+  "create function private.lock_budget_actor(g uuid) returns void language plpgsql as $qa$begin if not private.is_game_member(g) then raise exception 'No access';end if;end;$qa$;",
+  "create function private.budget_law_subject_available(g uuid,s text) returns boolean language sql stable as $qa$select private.is_game_member(g) and s='gd_deputy' and (auth.uid()='"+uid(1)+"'::uuid or private.is_game_teacher(g))$qa$;",
+  "create function private.ensure_budget_law_first_reading(d uuid) returns void language plpgsql as $qa$begin return;end;$qa$;",
+  "create function private.preview_budget_law_reallocation(a jsonb,b jsonb,c text,d text,e numeric) returns jsonb language sql as $qa$select '{}'::jsonb$qa$;",
+  "create function private.can_review_budget_preliminary(d uuid,u uuid) returns boolean language sql stable as $qa$select u='"+uid(1)+"'::uuid or u='"+uid(3)+"'::uuid$qa$;",
+  budget,
  "insert into game_members values ('"+game+"','"+uid(1)+"','student',null),('"+game+"','"+uid(2)+"','student',null),('"+game+"','"+uid(3)+"','teacher',null),('"+game+"','"+uid(4)+"','student',null);",
  "insert into game_parties values ('"+partyA+"','"+game+"','"+uid(1)+"'),('"+partyB+"','"+game+"','"+uid(2)+"');"
  ].join('\n'));
@@ -209,6 +222,24 @@ async function checkNegotiations(){
  assert(conclusion);assert.equal(conclusion.aliases.length,2);
  assert.equal((await duties(12,2)).filter(x=>x.key==='bill_committee_conclusion:'+election).length,0);
  console.log('Committee formation, mayor appointment and bill conclusion: actor attribution, duplicate prevention and unauthorized paths verified');
+ await sql("update game_stages set status='completed' where stage_no=14;insert into game_stages(game_id,stage_no,status,opened_at) values ('"+game+"',13,'open',now()-interval '1 minute');update formal_documents set doc_type='federal_budget',status_code='amendments',current_owner_key='gd_council',metadata='{}'::jsonb where id='"+other+"';");
+ const amendment="select public.submit_budget_law_amendment('"+other+"',1,'gd_deputy','Поправка','Обоснование перераспределения расходов бюджета','a','b',1);";
+ await assert.rejects(sql(asUser(2,amendment)));
+ const a=(await sql(asUser(1,amendment))).split('\n').pop(),b=(await sql(asUser(1,amendment))).split('\n').pop();
+ await sql(asUser(3,amendment));
+ const review=(decision,conclusion)=>"select public.save_budget_preliminary_review('"+other+"',true,true,true,'"+conclusion+"','"+decision+"');";
+ await assert.rejects(sql(asUser(2,review('accept','Подготовлено заключение'))));
+ await sql(asUser(1,review('draft','Подготовлено заключение')));
+ assert.equal((await duties(13,1)).filter(x=>x.key.startsWith('budget_preliminary_reviews:')).length,0);
+ await assert.rejects(sql(asUser(1,review('accept','Кратко'))));
+ await sql(asUser(1,review('accept','Подготовлено заключение')));
+ await sql(asUser(3,review('return','Заключение преподавателя')));
+ const actual=(await duties(13,1));
+ const amendments=actual.find(x=>x.key==='budget_law_amendments:submission');
+ assert(amendments);assert.deepEqual(amendments.aliases,['budget_law_amendments:'+a,'budget_law_amendments:'+b].sort());
+ assert.equal(actual.filter(x=>x.key==='budget_preliminary_reviews:'+other).length,1);
+ for(const i of [2,3])assert.equal((await duties(13,i)).filter(x=>x.key.startsWith('budget_law_amendments:')||x.key.startsWith('budget_preliminary_reviews:')).length,0);
+ console.log('Budget amendment and preliminary review: authorized actor, draft exclusion, deduplication, teacher overwrite and unauthorized actor verified');
 }
 const exercise=i=> "select jsonb_build_object('counts',(select jsonb_agg(jsonb_array_length(private.vsn2_tracked_duty_statuses('"+game+"','"+uid(i)+"',n,'"+start+"','"+end+"')) order by n) from generate_series(1,16)n),'missing',private.vsn2_missing_timely_debrief('"+game+"','"+uid(i)+"',16,'"+end+"'),'rubric',private.vsn2_rubric_total('[2,1,0,2,1]'),'total',private.vsn2_proposed_normalized_total(1,1,1,1,1,1,false,false,false));";
 (async()=>{await sql(fixture);assert.equal(await sql("select private.vsn2_review_after_cutoff('"+game+"',1,'completed'),private.vsn2_review_after_cutoff('"+game+"',2,'completed'),private.vsn2_review_after_cutoff('"+game+"',3,'open'),private.vsn2_review_after_cutoff('"+game+"',4,'completed'),private.vsn2_stage_is_active('"+other+"',2);"),'f|f|f|t|f');assert.equal(await sql("select string_agg(stage_no::text||':'||formula_version::text,',' order by stage_no) from private.vsn2_stage_versions;"),'1:1,2:1,3:2,4:2,16:1');const began=performance.now();const result=await Promise.all(Array.from({length:100},async(_,i)=>{const t=performance.now();const x=JSON.parse(await sql(exercise(i+1)));assert.deepEqual(x.counts,i===0?[1,1,1,1,1,3,1,4,1,2,1,2,1,2,1,1]:[1,0,0,1,0,2,0,0,0,0,0,0,0,1,0,1]);assert.equal(x.missing,i%2!==0);assert.equal(x.rubric,0.6);assert.equal(x.total,3);return performance.now()-t;}));for(const i of [101,102])assert.equal(await sql("select jsonb_array_length(private.vsn2_verified_special_duties('"+game+"','"+uid(i)+"',16,'"+start+"','"+end+"'));"),'0');for(const i of [103,104,105]){const x=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(i)+"',16,'"+start+"','"+end+"');"));assert.deepEqual(x.map(d=>d.status),i===103?['unfulfilled']:[]);}const missed=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(103)+"',6,'"+start+"','"+end+"');"));assert.deepEqual(missed.map(d=>d.status),['unfulfilled','unfulfilled']);const proposal=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(1)+"',2,'"+start+"','"+end+"');"));assert.equal(proposal.length,1);assert.equal(proposal[0].aliases.length,2);const campaign=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(1)+"',7,'"+start+"','"+end+"');"));assert.equal(campaign.length,1);assert.equal(campaign[0].aliases.length,2);const nominees=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(1)+"',9,'"+start+"','"+end+"');"));assert.equal(nominees.length,1);assert.equal(nominees[0].aliases.length,2);const suspended=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(106)+"',16,'"+start+"','"+end+"');"));assert.equal(suspended.length,0);const p=JSON.parse(await sql("select private.vsn2_tracked_duty_statuses('"+game+"','"+uid(1)+"',10,'"+start+"','"+end+"');"));assert.ok(p.some(d=>d.key==='state_programs:'+election+':minister_review'));assert.equal(await sql("select private.vsn2_role_unrestricted_throughout('"+game+"','"+uid(106)+"','"+start+"','"+end+"');"),'f');result.sort((a,b)=>a-b);await checkNegotiations();console.log(JSON.stringify({connections:100,stageChecks:1600,totalMs:Math.round(performance.now()-began),p95Ms:Math.round(result[94]),scope:'real SQL helpers, isolated synthetic data, not full gameplay'}));})().catch(e=>{console.error(e);process.exitCode=1});
