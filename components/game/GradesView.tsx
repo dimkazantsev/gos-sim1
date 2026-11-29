@@ -31,7 +31,7 @@ export type PublicGradeScore=Pick<Assessment,'user_id'|'stage_no'|'auto_score'|'
 const ASSESSMENT_COLUMNS='id,game_id,stage_no,user_id,auto_score,final_score,status,criterion_law,criterion_strategy,criterion_debrief,public_rationale,last_run_type,last_auto_at,revision_count,teacher_note,finalized_at';
 
 const STAGES=Array.from({length:16},(_,i)=>i+1);
-const shownScore=(a?:Assessment)=>a?(a.status==='final'?(a.final_score??a.auto_score):a.auto_score):null;
+const shownScore=(a?:Assessment)=>a?(a.status==='final'?(a.final_score??a.auto_score):a.public_rationale?.startsWith('ВСН 2.0.')?null:a.auto_score):null;
 const level=(n:number)=>n>=3?'Высокий':n>=2?'Средний':n>0?'Низкий':'Нет участия';
 const finalScoreChoice=(a?:Assessment)=>{const score=shownScore(a);return score!==null&&Number.isFinite(score)&&score>=0&&score<=3?formatGradeScore(score):'';};
 const when=(v?:string|null)=>v?new Date(v).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'—';
@@ -408,7 +408,7 @@ export default function GradesView({g,compact=false,previewUserId,onOpenProfile,
      <div className="gradesStudentCell">{onOpenProfile?<button type="button" className="gradesProfileLink" onClick={()=>onOpenProfile(s.user_id)} aria-label={s.full_name} title={s.full_name}><span className="gradesNameFull">{s.full_name}</span><span className="gradesNameShort" aria-hidden="true">{s.full_name.trim().split(/\s+/)[0]||s.full_name}</span></button>:<b className="gradesStudentName" title={s.full_name}><span className="gradesNameFull">{s.full_name}</span><span className="gradesNameShort" aria-hidden="true">{s.full_name.trim().split(/\s+/)[0]||s.full_name}</span></b>}<small>{s.team||'Без партии'} · {currentStageRoleTitle(g,s.user_id)||'Роль не назначена'}</small></div>
      <span className="gradeTotal">{gradeByStudent.get(s.user_id)?.graded?formatGradeScore(gradeByStudent.get(s.user_id)?.sum):'—'}</span>
      <span className="gradeTotal">{formatGradeScore(gradeByStudent.get(s.user_id)?.average)}</span>
-     {STAGES.map(n=>{const a=assessmentLookup.get(s.user_id+':'+n),v=shownScore(a);return <button key={n} className={a?.status||'empty'} onClick={()=>void open(s.user_id,n)} aria-label={s.full_name+', этап '+n+', '+(v===null?'нет оценки':formatGradeScore(v))}><b>{formatGradeScore(v)}</b><small>{a?.status==='final'?'итог':a?'авто':''}</small></button>})}
+     {STAGES.map(n=>{const a=assessmentLookup.get(s.user_id+':'+n),v=shownScore(a);return <button key={n} className={a?.status||'empty'} onClick={()=>void open(s.user_id,n)} aria-label={s.full_name+', этап '+n+', '+(v===null?'нет оценки':formatGradeScore(v))}><b>{formatGradeScore(v)}</b><small>{a?.status==='final'?'итог':a?.public_rationale?.startsWith('ВСН 2.0.')?'проверка':a?'авто':''}</small></button>})}
     </div>)}
    </div>
   </section>
@@ -440,7 +440,7 @@ function AssessmentModal(p:any){
  return <div className="gradeModalBack" onMouseDown={e=>{if(e.target===e.currentTarget)close()}}><article ref={dialogRef} tabIndex={-1} className="gradeModal gradeModalRefined" role="dialog" aria-modal="true" aria-labelledby="assessment-title">
   <header className="gradeModalHeading"><div><small>Этап {selected.stageNo} · Результат участника</small><h2 id="assessment-title">{student?.full_name||g.me?.full_name}</h2><p>{g.stages.find((s:any)=>s.stage_no===selected.stageNo)?.title}</p></div><IconAction onClick={close} label="Закрыть оценку"/></header>
   {!a?<div className="emptyState gradeEmpty">Черновик ещё не создан.{teacher&&<><br/><button className="primary" disabled={busy} onClick={()=>void ensureDraft()}>Рассчитать сейчас</button></>}</div>:<>
-   <div className={'gradeScoreHero '+a.status}><strong>{formatGradeScore(v)}</strong><div><span className="gradeScoreCaption">Оценка за этап · из 3 баллов</span><b>{level(v??0)}</b><span>{a.status==='final'?'Итоговая оценка преподавателя':a.public_rationale?.startsWith('ВСН 2.0.')?'ВСН 2.0 · требуется повторная проверка':'Автоматический черновик'}</span></div></div>
+   <div className={'gradeScoreHero '+a.status}><strong>{formatGradeScore(v)}</strong><div><span className="gradeScoreCaption">Оценка за этап · из 3 баллов</span><b>{v===null?'Ожидает проверки':level(v)}</b><span>{a.status==='final'?'Итоговая оценка преподавателя':a.public_rationale?.startsWith('ВСН 2.0.')?'ВСН 2.0 · требуется повторная проверка':'Автоматический черновик'}</span></div></div>
 {!a.public_rationale?.startsWith('ВСН 2.0.')&&<BlitzKnowledgeScore gameId={g.game?.id||''} userId={selected.userId} stageNo={selected.stageNo}/>}
 {canSeeEvidence&&<>
    {!a.public_rationale?.startsWith('ВСН 2.0.')&&<div className="gradeCriteria"><span className={a.criterion_law?'ok':'miss'}><b>{a.criterion_law?'✓':'○'}</b> Право и правила</span><span className={a.criterion_strategy?'ok':'miss'}><b>{a.criterion_strategy?'✓':'○'}</b> Стратегия и интересы</span><span className={a.criterion_debrief?'ok':'miss'}><b>{a.criterion_debrief?'✓':'○'}</b> Анализ этапа</span></div>}

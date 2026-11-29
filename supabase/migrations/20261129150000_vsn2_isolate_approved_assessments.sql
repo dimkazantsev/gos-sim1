@@ -262,7 +262,7 @@ begin
   update public.stage_assessments set evidence_summary=evidence_summary||jsonb_build_object('event_authority',jsonb_build_object('valid',event_law,'invalid',event_invalid,'strategy',event_strategy)), public_rationale=public_rationale||E'\nСобытия: правомерных решений в пределах полномочий '||event_law||', нарушений '||event_invalid||'. Правовой критерий: '||case when blitz_active then legal_component::text||' балла из 1' else case when c1 then '1 балл' else '0 баллов' end end||'.' where id=v_id;
   return v_id;
 end;
-$function$
+$function$;
 
 
 CREATE OR REPLACE FUNCTION private.run_vsn_game(p_game uuid, p_run_type text DEFAULT 'hourly'::text)
@@ -294,10 +294,10 @@ begin
   end loop;
   return n;
 end;
-$function$
+$function$;
 
 
-CREATE FUNCTION private.vsn_finalize_stage_assessment(p_assessment_id uuid, p_score numeric, p_teacher_note text DEFAULT NULL::text)
+CREATE FUNCTION private.vsn_finalize_stage_assessment(p_assessment_id uuid, p_score numeric, p_teacher_note text, p_allow_vsn2 boolean)
  RETURNS void
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -313,6 +313,7 @@ BEGIN
  IF v_uid IS NULL OR NOT private.is_game_teacher(a.game_id) THEN
   RAISE EXCEPTION 'Утверждать оценки может только преподаватель этой игры' USING ERRCODE='42501';
  END IF;
+ IF a.evidence_summary->>'formula_version'='2' AND p_allow_vsn2 IS DISTINCT FROM true THEN RAISE EXCEPTION 'Эта оценка утверждается через проверку ВСН 2.0'; END IF;
  UPDATE public.stage_assessments
  SET final_score=p_score,status='final',teacher_note=nullif(trim(coalesce(p_teacher_note,'')), ''),
      finalized_by=v_uid,finalized_at=now(),updated_at=now()
@@ -332,18 +333,14 @@ BEGIN
  END IF;
 END;$function$
 
-revoke all on function private.vsn_finalize_stage_assessment(uuid,numeric,text) from public,anon,authenticated,service_role;
+revoke all on function private.vsn_finalize_stage_assessment(uuid,numeric,text,boolean) from public,anon,authenticated,service_role;
 
 
 CREATE OR REPLACE FUNCTION public.finalize_stage_assessment(p_assessment_id uuid,p_score numeric,p_teacher_note text DEFAULT NULL::text)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,private,pg_temp
 AS $version$
-declare a public.stage_assessments%rowtype;
 begin
- select * into a from public.stage_assessments where id=p_assessment_id for update;
- if not found or auth.uid() is null or not private.is_game_teacher(a.game_id) then raise exception 'Недостаточно прав' using errcode='42501'; end if;
- if a.evidence_summary->>'formula_version'='2' then raise exception 'Эта оценка утверждается через проверку ВСН 2.0'; end if;
- perform private.vsn_finalize_stage_assessment(p_assessment_id,p_score,p_teacher_note);
+ perform private.vsn_finalize_stage_assessment(p_assessment_id,p_score,p_teacher_note,false);
 end
 $version$;
 revoke all on function public.finalize_stage_assessment(uuid,numeric,text) from public,anon;
@@ -395,10 +392,10 @@ begin
     public_rationale=explanation,updated_at=now()
   where id=a.id returning auto_score into net;
   update public.stage_assessments set public_rationale=explanation||' После снижений: '||net||'/3.' where id=a.id;
-  perform private.vsn_finalize_stage_assessment(a.id,net,null);
+  perform private.vsn_finalize_stage_assessment(a.id,net,null,true);
   return net;
 end;
-$function$
+$function$;
 
 
 CREATE OR REPLACE FUNCTION public.reopen_stage_assessment(p_assessment_id uuid)
@@ -425,4 +422,4 @@ begin
   where id=a.id;
   if a.evidence_summary->>'formula_version' is distinct from '2' then perform private.compute_vsn_assessment(a.game_id,a.user_id,a.stage_no,'manual'); end if;
 end;
-$function$
+$function$;
