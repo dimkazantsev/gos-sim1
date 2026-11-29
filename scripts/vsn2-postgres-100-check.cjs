@@ -27,7 +27,7 @@ const fixture=[
 take(src,/create function private\.vsn2_verified_special_duties[\s\S]*?\$special\$;/i),
 take(src,/create function private\.vsn2_missing_timely_debrief[\s\S]*?\$missing\$;/i),
 take(rubric,/create function private\.vsn2_rubric_total[\s\S]*?\$rubric\$;/i),
-take(rubric,/create function private\.vsn2_proposed_normalized_total[\s\S]*?\$\$;/i),
+take(rubric,/create function private\.vsn2_proposed_normalized_total[\s\S]*?\$normalize\$;/i),
 "insert into office_elections values ('"+election+"','"+game+"',4,'personal','finished','"+start+"','"+end+"');",
 "insert into presidential_student_system_result values ('"+game+"','"+end+"');",
 "insert into presidential_poll_decision values ('"+game+"','closed','"+start+"','"+end+"');",

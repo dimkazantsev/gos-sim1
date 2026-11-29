@@ -331,7 +331,7 @@ BEGIN
       note=coalesce(nullif(trim(coalesce(p_teacher_note,'')),''),a.public_rationale),updated_at=now()
   WHERE id=v_eval;
  END IF;
-END;$function$
+END;$function$;
 
 revoke all on function private.vsn_finalize_stage_assessment(uuid,numeric,text,boolean) from public,anon,authenticated,service_role;
 
