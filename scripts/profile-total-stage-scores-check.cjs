@@ -17,7 +17,17 @@ assert(profile.includes('<dt>Сумма баллов</dt><dd>{scoreTotalLabel}</
 assert(profile.includes("aria-label={'Сумма баллов: '+scoreTotalLabel}"),'Public stages breakdown must agree');
 assert(!profile.includes('avg.toFixed(2)'),'Remove stale average from profile summaries');
 assert(grades.includes('const score=shownScore(a);')&&grades.includes('stats.sum+=score;stats.graded++')&&grades.includes('totals.set(a.user_id,stats)'),'Journal uses the same one-score-per-participant aggregation');
-assert(grades.includes("a.status==='final'?(a.final_score??a.auto_score):a.auto_score"),'Journal has same approved-first policy');
+// Execute the actual score selector rather than compare a stale source string.
+const vm=require('node:vm');
+const selector=grades.match(/^const shownScore=.*;$/m);
+assert(selector,'Journal exposes the score selector');
+const selectorJs=ts.transpileModule(selector[0],{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+const select=vm.runInNewContext(selectorJs+'\nshownScore',{});
+assert.equal(select({status:'final',auto_score:3,final_score:1,public_rationale:'ВСН 2.0. Утверждено'}),1);
+assert.equal(select({status:'draft',auto_score:0,final_score:null,public_rationale:'ВСН 2.0. Ожидает проверки.'}),null);
+assert.equal(select({status:'draft',auto_score:1.25,final_score:null}),1.25);
+assert.equal(select({status:'draft',auto_score:0,final_score:null}),0);
+assert.equal(select(undefined),null);
 assert(profile.includes(".eq('user_id',userId)"),'Filter public RPC response to the selected participant');
 assert(profile.includes('useGameTableSync(scoresFromGrades||!!previewAchievementsUserId?undefined:game?.id'),'Own student profile reuses compact grades; generic preview never sends its non-UUID sentinel to the public RPC');
 assert(profile.includes('compact onPublicScores={acceptPublicScores}'),'Profile header and compact journal share one public result');
