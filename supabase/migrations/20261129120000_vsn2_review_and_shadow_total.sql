@@ -101,6 +101,75 @@ select jsonb_build_object('version',2,'mode','shadow','cases',cases,
 from components
 $$;
 revoke all on function private.vsn2_review_preview(uuid) from public, anon, authenticated;
+-- Candidate evidence only: activity is not proof of duty, quality or authority.
+-- No source body or unrelated participant information is returned.
+create function private.vsn2_personal_evidence(p_game uuid,p_user uuid,p_stage integer,p_start timestamptz,p_end timestamptz)
+returns jsonb language sql stable set search_path = pg_catalog, public, private, pg_temp
+as $evidence$
+with evidence as (
+select 'party_documents:'||d.id::text as key,'Загрузка партийного документа'::text as label,d.created_at as at from public.party_documents d where p_stage=1 and d.game_id=p_game and d.uploaded_by=p_user and d.created_at between p_start and p_end
+union all
+select 'party_chair_ballots:'||d.party_id::text as key,'Голосование за председателя партии'::text as label,d.voted_at as at from public.party_chair_ballots d where p_stage=1 and d.game_id=p_game and d.voter_id=p_user and d.voted_at between p_start and p_end
+union all
+select 'parliamentary_election_rules:'||d.id::text as key,'Предложение избирательной системы'::text as label,d.created_at as at from public.parliamentary_election_rules d where p_stage=2 and d.game_id=p_game and d.proposed_by=p_user and d.created_at between p_start and p_end
+union all
+select 'regional_election_rules:'||d.id::text as key,'Предложение о распределении регионов'::text as label,d.created_at as at from public.regional_election_rules d where p_stage=3 and d.game_id=p_game and d.proposed_by=p_user and d.created_at between p_start and p_end
+union all
+select 'party_agreements:'||d.id::text as key,'Предложение межпартийного соглашения'::text as label,d.created_at as at from public.party_agreements d where p_stage=3 and d.game_id=p_game and d.created_by=p_user and d.created_at between p_start and p_end
+union all
+select 'office_ballots:'||d.election_id::text as key,'Отправка бюллетеня выборов должностного лица'::text as label,d.updated_at as at from public.office_ballots d where p_stage=4 and d.game_id=p_game and d.submitted_by=p_user and d.updated_at between p_start and p_end and exists(select 1 from public.office_elections e where e.id=d.election_id and e.game_id=p_game and e.stage_no=p_stage)
+union all
+select 'presidential_student_system_votes:'||d.user_id::text as key,'Личное голосование по системе выборов Президента'::text as label,d.created_at as at from public.presidential_student_system_votes d where p_stage=6 and d.game_id=p_game and d.user_id=p_user and d.created_at between p_start and p_end
+union all
+select 'presidential_poll_decision_votes:'||d.user_id::text as key,'Личное голосование о проведении опроса'::text as label,d.created_at as at from public.presidential_poll_decision_votes d where p_stage=6 and d.game_id=p_game and d.user_id=p_user and d.created_at between p_start and p_end
+union all
+select 'presidential_candidates:'||d.id::text as key,'Подача документов кандидата в ЦИК'::text as label,d.cec_submitted_at as at from public.presidential_candidates d where p_stage=6 and d.game_id=p_game and d.user_id=p_user and d.cec_submitted_at between p_start and p_end
+union all
+select 'presidential_campaign_materials:'||d.id::text as key,'Представление агитационного материала'::text as label,d.created_at as at from public.presidential_campaign_materials d where p_stage=7 and d.game_id=p_game and d.author_id=p_user and d.created_at between p_start and p_end
+union all
+select 'presidential_addresses:'||d.id::text as key,'Публикация послания Президента'::text as label,d.published_at as at from public.presidential_addresses d where p_stage=10 and d.game_id=p_game and d.created_by=p_user and d.published_at between p_start and p_end and d.stage_no=p_stage
+union all
+select 'state_program_review_proposals:'||d.id::text as key,'Предложение по государственной программе'::text as label,d.created_at as at from public.state_program_review_proposals d where p_stage=10 and d.game_id=p_game and d.created_by=p_user and d.created_at between p_start and p_end
+union all
+select 'state_programs:'||d.id::text as key,'Создание государственной программы'::text as label,d.created_at as at from public.state_programs d where p_stage=10 and d.game_id=p_game and d.created_by=p_user and d.created_at between p_start and p_end and d.stage_no=p_stage
+union all
+select 'government_sessions:'||d.id::text as key,'Утверждение повестки Правительства'::text as label,d.agenda_approved_at as at from public.government_sessions d where p_stage=11 and d.game_id=p_game and d.agenda_approved_by=p_user and d.agenda_approved_at between p_start and p_end and d.stage_no=p_stage
+union all
+select 'government_program_speaker_questions:'||d.id::text as key,'Ответ докладчика на вопрос'::text as label,d.answered_at as at from public.government_program_speaker_questions d where p_stage=11 and d.game_id=p_game and d.answered_by=p_user and d.answered_at between p_start and p_end
+union all
+select 'state_programs:'||d.id::text as key,'Подписание государственной программы'::text as label,d.signed_at as at from public.state_programs d where p_stage=11 and d.game_id=p_game and d.signed_by=p_user and d.signed_at between p_start and p_end
+union all
+select 'budget_workstreams:'||d.id::text as key,'Представление расчётов по направлению бюджета'::text as label,d.updated_at as at from public.budget_workstreams d where p_stage=13 and d.game_id=p_game and d.submitted_by=p_user and d.updated_at between p_start and p_end
+union all
+select 'budget_transfer_requests:'||d.id::text as key,'Представление бюджетной заявки'::text as label,d.created_at as at from public.budget_transfer_requests d where p_stage=13 and d.game_id=p_game and d.created_by=p_user and d.created_at between p_start and p_end
+union all
+select 'budget_preliminary_reviews:'||d.document_id::text as key,'Предварительное рассмотрение бюджета'::text as label,d.updated_at as at from public.budget_preliminary_reviews d where p_stage=13 and d.game_id=p_game and d.updated_by=p_user and d.updated_at between p_start and p_end
+union all
+select 'municipal_mayor_ballots:'||d.election_id::text as key,'Голосование на муниципальных выборах'::text as label,d.created_at as at from public.municipal_mayor_ballots d where p_stage=14 and d.game_id=p_game and d.voter_user_id=p_user and d.created_at between p_start and p_end
+union all
+select 'municipal_projects:'||d.id::text as key,'Создание муниципального проекта'::text as label,d.created_at as at from public.municipal_projects d where p_stage=14 and d.game_id=p_game and d.created_by=p_user and d.created_at between p_start and p_end and d.stage_no=p_stage
+union all
+select 'municipal_project_evidence:'||d.id::text as key,'Представление материала муниципального проекта'::text as label,d.created_at as at from public.municipal_project_evidence d where p_stage=14 and d.game_id=p_game and d.uploaded_by=p_user and d.created_at between p_start and p_end
+union all
+select 'crisis_responses:'||d.id::text as key,'Рассмотренный ответ на кризис'::text as label,d.reviewed_at as at from public.crisis_responses d where p_stage=15 and d.game_id=p_game and d.user_id=p_user and d.reviewed_at between p_start and p_end
+union all
+select 'event_authority_evidence:'||d.decision_id::text as key,'Правомерное решение в пределах полномочий'::text as label,d.created_at as at from public.event_authority_evidence d where p_stage=15 and d.game_id=p_game and d.actor_id=p_user and d.created_at between p_start and p_end and d.stage_no=p_stage and d.authority_ok and d.lawful
+union all
+select 'game_final_surveys:'||d.user_id::text as key,'Итоговая анкета и предложение'::text as label,d.submitted_at as at from public.game_final_surveys d where p_stage=16 and d.game_id=p_game and d.user_id=p_user and d.submitted_at between p_start and p_end and d.word_count>=300
+union all
+select 'formal_documents:'||d.id::text,'Создание официального документа',d.created_at from public.formal_documents d where d.game_id=p_game and d.stage_no=p_stage and d.author_id=p_user and d.created_at between p_start and p_end
+union all
+select 'formal_document_history:'||h.document_id::text||':'||h.action,'Процедурное действие с документом',h.created_at from public.formal_document_history h join public.formal_documents d on d.id=h.document_id and d.game_id=h.game_id where h.game_id=p_game and d.stage_no=p_stage and h.actor_id=p_user and h.created_at between p_start and p_end
+union all
+select 'institution_meeting_records:'||d.institution_key||':agenda','Утверждение повестки заседания',d.agenda_approved_at from public.institution_meeting_records d where d.game_id=p_game and d.stage_no=p_stage and d.agenda_approved_by=p_user and d.agenda_approved_at between p_start and p_end
+union all
+select 'institution_meeting_records:'||d.institution_key||':minutes','Подготовка протокола заседания',d.minutes_saved_at from public.institution_meeting_records d where d.game_id=p_game and d.stage_no=p_stage and d.minutes_prepared_by=p_user and d.minutes_saved_at between p_start and p_end
+union all
+select 'institution_assignments:'||d.id::text,'Зафиксированное назначение',d.created_at from public.institution_assignments d where p_stage in (4,8,9,14) and d.game_id=p_game and d.created_by=p_user and d.created_at between p_start and p_end
+), dedup as (select key,max(label) label,max(at) at from evidence group by key), limited as (select * from dedup order by at desc,key limit 201) select jsonb_build_object('items',coalesce((select jsonb_agg(jsonb_build_object('key',key,'label',label,'at',at) order by at desc,key) from (select * from limited limit 200) s),'[]'::jsonb),'truncated',(select count(*)>200 from limited))
+$evidence$;
+revoke all on function private.vsn2_personal_evidence(uuid,uuid,integer,timestamptz,timestamptz) from public,anon,authenticated;
+
 -- Teacher-only on-demand endpoint: no broad list or public raw evidence.
 create function public.get_vsn2_review(p_assessment_id uuid)
 returns jsonb language plpgsql stable security definer
@@ -116,7 +185,7 @@ begin
   result:=private.vsn2_review_preview(a.id);
   if result is null then return null; end if;
   select * into r from private.vsn2_reviews where assessment_id=a.id;
-  return result || jsonb_build_object('review',jsonb_build_object(
+  return result || jsonb_build_object('personal_evidence',(select private.vsn2_personal_evidence(a.game_id,a.user_id,a.stage_no,w.start_at,w.end_at) from private.vsn_stage_window(a.game_id,a.stage_no) w),'review',jsonb_build_object(
     'duty_items',coalesce(r.duty_items,'[]'::jsonb),
     'duties_complete',coalesce(r.duties_complete,false),
     'strategy',r.strategy,'strategy_reason',r.strategy_reason,
