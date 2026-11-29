@@ -38,7 +38,7 @@ function TeacherSurvey({g,rows,onRefresh,busy}:{g:ReturnTypeRepublic;rows:Survey
   <div className={styles.teacherFilters}>
    <StyledSelect label="Должность" value={role} options={[{value:'',label:'Все'},...options('role_title').map(v=>({value:v,label:v}))]} onChange={setRole}/>
    <StyledSelect label="Партия" value={party} options={[{value:'',label:'Все'},...options('team').map(v=>({value:v,label:v}))]} onChange={setParty}/>
-   <StyledSelect label="Учебная группа" value={group} options={[{value:'',label:'Все'},...options('group_name').map(v=>({value:v,label:v}))]} onChange={setGroup}/>
+   <StyledSelect label="Группа" value={group} options={[{value:'',label:'Все'},...options('group_name').map(v=>({value:v,label:v}))]} onChange={setGroup}/>
    <button type="button" className="secondary" disabled={busy} onClick={onRefresh}><RefreshCw size={16}/>Обновить</button>
   </div>
   <div className={styles.teacherStats}><article><small>Ответов в выборке</small><strong>{filtered.length}</strong></article><article><small>Общая оценка / 10</small><strong>{format(overall.mean)}</strong></article><article><small>Слов в предложениях</small><strong>{filtered.reduce((s,r)=>s+r.word_count,0)}</strong></article></div>

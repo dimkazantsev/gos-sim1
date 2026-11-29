@@ -214,7 +214,18 @@ function harness({effects=false,compiledCode=code}={}){
  const win={addEventListener:(key,fn)=>listeners.set(key,fn),removeEventListener:(key,fn)=>{if(listeners.get(key)===fn)listeners.delete(key);},localStorage:{getItem:()=>null,setItem:()=>{}}};
  const doc={visibilityState:'visible',addEventListener:(name,fn)=>{const values=docListeners.get(name)||new Set();values.add(fn);docListeners.set(name,values);},removeEventListener:(name,fn)=>docListeners.get(name)?.delete(fn)};
  const module={exports:{}};
+ const moduleCache=new Map();
  function requireFor(name){
+  // Execute real pure helpers in the same virtual-clock environment as the hook.
+  // Missing helpers must not silently turn authenticated entry into an error.
+  if(['./boundedIdentityRead','./assetFailureBackoff','./votingBodies','./gdVoteAllowance','@/lib/featureFreeze','@/lib/boundedChatWrite'].includes(name)){
+   if(moduleCache.has(name))return moduleCache.get(name);
+   const filename=path.join(root,name.startsWith('@/')?name.slice(2)+'.ts':'components/game/'+name.slice(2)+'.ts');
+   const compiled=ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+   const child={exports:{}};
+   vm.runInNewContext('(function(require,module,exports){'+compiled+'\n})',{AbortController,Promise,Date:ClockDate,setTimeout:(fn,delay=0)=>{const id=++clock;timers.set(id,{fn,at:virtualNow+delay});return id;},clearTimeout:id=>timers.delete(id)})(requireFor,child,child.exports);
+   moduleCache.set(name,child.exports);return child.exports;
+  }
   if(name==='react')return react;
   if(name==='next/navigation')return{useRouter:()=>({replace:target=>redirects.push(target)})};
   if(name==='@/lib/supabase')return{supabase};
