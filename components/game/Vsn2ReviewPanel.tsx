@@ -20,12 +20,12 @@ type Review={
 };
 type PersonalEvidence={key:string;label:string;at:string};
 type Preview={
- can_approve:boolean;
+ can_approve:boolean;missing_timely_debrief:boolean;
  proposed_total:number|null;applicability_options:{cases:boolean;duties:boolean;quiz:boolean};
  personal_evidence:{items:PersonalEvidence[];truncated:boolean};
  total:number|null;strategy:number|null;debrief:number|null;
  ratios:{cases:number|null;duties:number|null;quiz_correct:number|null;quiz_coverage:number|null};
- duties:{votes_due:number;votes_done:number;other_due:number;other_done:number;unknown:number;review_complete:boolean};
+ duties:{votes_due:number;votes_done:number;verified_special:{key:string;label:string}[];other_due:number;other_done:number;unknown:number;review_complete:boolean};
  review:Review;debrief_source:{id:string;revision:string}|null;
 };
 const statuses:{value:DutyStatus;label:string}[]=[
@@ -53,7 +53,7 @@ export default function Vsn2ReviewPanel({assessmentId,onApproved}:{assessmentId:
   if(!p)return;
   const r=p.review;
   setItems(r.duty_items);setComplete(r.duties_complete);setApplicability(r.applicability||{});
-  const current=p.debrief_source&&r.debrief_id===p.debrief_source.id&&r.debrief_revision===p.debrief_source.revision;
+  const current=p.debrief_source?r.debrief_id===p.debrief_source.id&&r.debrief_revision===p.debrief_source.revision:p.missing_timely_debrief&&r.debrief===0&&r.debrief_id===null;
   setRubric({strategy:r.rubric?.strategy||blank(),debrief:current?r.rubric?.debrief||blank():blank()});
   setStrategyReason(r.strategy_reason||'');
 
@@ -75,8 +75,8 @@ export default function Vsn2ReviewPanel({assessmentId,onApproved}:{assessmentId:
  }
  const keys=items.map(x=>x.key.trim().toLowerCase());
  const valid=(strategy===null||strategyReason.trim().length>0)
-  &&(debrief===null||(!!data?.debrief_source&&debriefReason.trim().length>0))
-  &&items.every(x=>x.key.trim()&&x.reason.trim()&&!x.key.trim().toLowerCase().startsWith('vote:'))
+  &&(debrief===null||((!!data?.debrief_source||(debrief===0&&!!data?.missing_timely_debrief))&&debriefReason.trim().length>0))
+  &&items.every(x=>x.key.trim()&&x.reason.trim()&&!x.key.trim().toLowerCase().startsWith('vote:')&&!data?.duties.verified_special.some(d=>d.key===x.key.trim().toLowerCase()))
   &&new Set(keys).size===keys.length&&(!complete||items.every(x=>x.status!=='unknown'))
   &&(!(applicability.cases||applicability.duties||applicability.quiz)||!!applicability.reason?.trim());
  async function save(){
@@ -88,8 +88,8 @@ export default function Vsn2ReviewPanel({assessmentId,onApproved}:{assessmentId:
     p_assessment_id:assessmentId,p_duty_items:items,p_duties_complete:complete,
     p_strategy:strategy,p_strategy_reason:strategyReason.trim()||null,
     p_debrief:ds,p_debrief_reason:debriefReason.trim()||null,
-    p_debrief_id:ds===null?null:data.debrief_source?.id,
-    p_debrief_revision:ds===null?null:data.debrief_source?.revision,
+    p_debrief_id:ds===null?null:data.debrief_source?.id??null,
+    p_debrief_revision:ds===null?null:data.debrief_source?.revision??null,
     p_expected_reviewed_at:data.review.reviewed_at,p_applicability:applicability,p_rubric:rubric
    });
    if(r.error){setMessage(r.error.message);return;}
@@ -129,7 +129,7 @@ export default function Vsn2ReviewPanel({assessmentId,onApproved}:{assessmentId:
      <summary>Предлагаемый порядок неприменимых компонентов</summary>
      <p>Вес перераспределяется только внутри правового балла. Неизвестные сведения не исключаются. Вариант применяется к Ведомости только при отдельном явном подтверждении методики и утверждении оценки.</p>
      {([{key:'cases',label:'Не назначены ситуации',allowed:data.applicability_options?.cases},
-        {key:'duties',label:'Нет доступных личных обязанностей',allowed:complete&&data.duties.votes_due===0&&items.every(x=>x.status==='not_applicable')},
+        {key:'duties',label:'Нет доступных личных обязанностей',allowed:complete&&data.duties.votes_due===0&&data.duties.verified_special.length===0&&items.every(x=>x.status==='not_applicable')},
         {key:'quiz',label:'Не назначен Блиц',allowed:data.applicability_options?.quiz}] as const).map(x=>
        <label key={x.key}><input type="checkbox" checked={!!applicability[x.key]} disabled={busy||(!x.allowed&&!applicability[x.key])}
         onChange={e=>setApplicability(prev=>({...prev,[x.key]:e.target.checked}))}/>{x.label}</label>)}
@@ -137,11 +137,12 @@ export default function Vsn2ReviewPanel({assessmentId,onApproved}:{assessmentId:
       onChange={e=>setApplicability(prev=>({...prev,reason:e.target.value}))}/></label>
      <p>Сохранённый предложенный расчёт: {data.proposed_total==null?'Не определён':formatGradeScore(data.proposed_total)+' / 3'}</p>
     </details>
-    <p><strong>Личные обязанности, кроме автоматически учтённых голосований</strong></p>
+    {data.duties.verified_special.length>0&&<details><summary>Автоматически подтверждённые специальные обязанности ({data.duties.verified_special.length})</summary>{data.duties.verified_special.map(d=><p key={d.key}>{d.label}</p>)}</details>}
+    <p><strong>Остальные личные обязанности</strong></p>
     {data.personal_evidence?.items.length>0&&<details>
      <summary>Зафиксированные личные действия ({data.personal_evidence.items.length})</summary>
      <p>Действие — только источник для проверки. Оно не доказывает обязанность, качество или правомерность.</p>
-     {data.personal_evidence.items.map(e=><div key={e.key}>
+     {data.personal_evidence.items.filter(e=>!data.duties.verified_special.some(d=>d.key===e.key)).map(e=><div key={e.key}>
       <span>{e.label}</span>{' '}
       <button type="button" disabled={busy||items.length>=200||keys.includes(e.key.toLowerCase())} onClick={()=>{
        setItems(prev=>[...prev,{key:e.key,reason:e.label,status:'unknown'}]);setComplete(false);
@@ -163,8 +164,9 @@ export default function Vsn2ReviewPanel({assessmentId,onApproved}:{assessmentId:
     <label>Обоснование стратегии: цели, интересы, альтернативы, ресурсы, риски и последствия<textarea rows={3} maxLength={2000} value={strategyReason} disabled={busy} onChange={e=>setStrategyReason(e.target.value)}/></label>
     <strong>Разбор этапа: {component(debrief,1)}</strong>
     {data.debrief_source&&rubricLabels.debrief.map((label,i)=><label key={label}>{label}<select value={rubric.debrief[i]??''} disabled={busy} onChange={e=>{const v=e.target.value;setRubric(r=>({...r,debrief:r.debrief.map((x,j)=>j===i?(v===''?null:Number(v) as RubricValue):x)}));}}><option value="">Не проверено</option><option value="0">0 — не раскрыто</option><option value="1">0,10 — частично</option><option value="2">0,20 — аргументированно</option></select></label>)}
-    <label>Обоснование разбора: причины, интересы, институты, результат, политические последствия<textarea rows={3} maxLength={2000} value={debriefReason} disabled={busy||!data.debrief_source} onChange={e=>setDebriefReason(e.target.value)}/></label>
-    {!data.debrief_source&&<p>Нет сохранённого разбора для проверки.</p>}
+    <label>Обоснование разбора: причины, интересы, институты, результат, политические последствия<textarea rows={3} maxLength={2000} value={debriefReason} disabled={busy||(!data.debrief_source&&!data.missing_timely_debrief)} onChange={e=>setDebriefReason(e.target.value)}/></label>
+    {!data.debrief_source&&data.missing_timely_debrief&&<label><input type="checkbox" checked={debrief===0} disabled={busy} onChange={e=>setRubric(r=>({...r,debrief:e.target.checked?[0,0,0,0,0]:blank()}))}/> Подтверждаю отсутствие своевременного разбора после истечения часа: 0 баллов.</label>}
+    {!data.debrief_source&&!data.missing_timely_debrief&&<p>Нет сохранённого разбора для проверки. Нулевой балл нельзя подтвердить до истечения часа.</p>}
     <div><button type="button" className="primary" disabled={busy||!valid} onClick={()=>void save()}>Сохранить проверку</button></div>
     {data.can_approve&&data.proposed_total!==null&&data.review.reviewed_at&&clean&&<div><p>Итог до предусмотренных правилами снижений: {formatGradeScore(data.proposed_total)} / 3.</p><label><input type="checkbox" checked={policyConfirmed} disabled={busy} onChange={e=>setPolicyConfirmed(e.target.checked)}/> Подтверждаю методику ВСН 2.0 для этой оценки, включая перераспределение веса только внутри правового критерия при подтверждённой неприменимости.</label><button type="button" className="primary" disabled={busy||!policyConfirmed} onClick={()=>void approve()}>Утвердить оценку ВСН 2.0</button></div>}
    </section>
