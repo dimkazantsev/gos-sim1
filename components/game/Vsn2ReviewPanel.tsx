@@ -28,7 +28,7 @@ type Preview={
  personal_evidence:{items:PersonalEvidence[];truncated:boolean};
  total:number|null;strategy:number|null;debrief:number|null;
  ratios:{cases:number|null;duties:number|null;quiz_correct:number|null;quiz_coverage:number|null};
- duties:{votes_due:number;votes_done:number;verified_special:{key:string;label:string}[];other_due:number;other_done:number;unknown:number;review_complete:boolean};
+ duties:{votes_due:number;votes_done:number;verified_special:{key:string;label:string;status?:'fulfilled'|'unfulfilled'}[];other_due:number;other_done:number;unknown:number;review_complete:boolean};
  review:Review;debrief_source:{id:string;revision:string}|null;
 };
 const statuses:{value:DutyStatus;label:string}[]=[
@@ -141,7 +141,7 @@ export default function Vsn2ReviewPanel({assessmentId,onApproved}:{assessmentId:
       onChange={e=>setApplicability(prev=>({...prev,reason:e.target.value}))}/></label>
      <p>Сохранённый предложенный расчёт: {data.proposed_total==null?'Не определён':formatGradeScore(data.proposed_total)+' / 3'}</p>
     </details>
-    {data.duties.verified_special.length>0&&<details><summary>Автоматически подтверждённые специальные обязанности ({data.duties.verified_special.length})</summary>{data.duties.verified_special.map(d=><p key={d.key}>{d.label}</p>)}</details>}
+    {data.duties.verified_special.length>0&&<details><summary>Автоматически подтверждённые специальные обязанности ({data.duties.verified_special.length})</summary>{data.duties.verified_special.map(d=><p key={d.key}>{d.label} — {d.status==='unfulfilled'?'Не исполнено':'Исполнено'}</p>)}</details>}
     <p><strong>Остальные личные обязанности</strong></p>
     {data.personal_evidence?.items.length>0&&<details>
      <summary>Зафиксированные личные действия ({data.personal_evidence.items.length})</summary>
@@ -161,18 +161,18 @@ export default function Vsn2ReviewPanel({assessmentId,onApproved}:{assessmentId:
      <button type="button" disabled={busy} onClick={()=>{setItems(prev=>prev.filter((_,j)=>j!==i));setComplete(false);}}>Удалить обязанность</button>
     </div>)}
     <button type="button" disabled={busy||items.length>=200} onClick={()=>{setItems(prev=>[...prev,{key:'',reason:'',status:'unknown'}]);setComplete(false);}}>Добавить обязанность</button>
-    <label><input type="checkbox" checked={complete} disabled={busy} onChange={e=>setComplete(e.target.checked)}/> Подтверждён полный перечень доступных персональных обязанностей</label>
+    <label><input type="checkbox" aria-label="Подтверждён полный перечень доступных персональных обязанностей" checked={complete} disabled={busy} onChange={e=>setComplete(e.target.checked)}/> Подтверждён полный перечень доступных персональных обязанностей</label>
     <p>Предлагаемая шкала содержательной оценки: 0 — критерий не раскрыт; 0,1 — раскрыт частично; 0,2 — раскрыт аргументированно. Пять признаков по каждому направлению, до 1 балла. Преподаватель проверяет фактический смысл, а не длину текста или наличие слов.</p>
     <strong>Стратегия и интересы: {component(strategy,1)}</strong>
     {rubricLabels.strategy.map((label,i)=><label key={label}>{label}<select aria-label={label} value={rubric.strategy[i]??''} disabled={busy} onChange={e=>{const v=e.target.value;setRubric(r=>({...r,strategy:r.strategy.map((x,j)=>j===i?(v===''?null:Number(v) as RubricValue):x)}));}}><option value="">Не проверено</option><option value="0">0 — не раскрыто</option><option value="1">0,10 — частично</option><option value="2">0,20 — аргументированно</option></select></label>)}
-    <label>Обоснование стратегии: цели, интересы, альтернативы, ресурсы, риски и последствия<textarea rows={3} maxLength={2000} value={strategyReason} disabled={busy} onChange={e=>setStrategyReason(e.target.value)}/></label>
+    <label>Обоснование стратегии: цели, интересы, альтернативы, ресурсы, риски и последствия<textarea aria-label="Обоснование стратегии" rows={3} maxLength={2000} value={strategyReason} disabled={busy} onChange={e=>setStrategyReason(e.target.value)}/></label>
     <strong>Разбор этапа: {component(debrief,1)}</strong>
     {data.debrief_source&&rubricLabels.debrief.map((label,i)=><label key={label}>{label}<select aria-label={label} value={rubric.debrief[i]??''} disabled={busy} onChange={e=>{const v=e.target.value;setRubric(r=>({...r,debrief:r.debrief.map((x,j)=>j===i?(v===''?null:Number(v) as RubricValue):x)}));}}><option value="">Не проверено</option><option value="0">0 — не раскрыто</option><option value="1">0,10 — частично</option><option value="2">0,20 — аргументированно</option></select></label>)}
-    <label>Обоснование разбора: причины, интересы, институты, результат, политические последствия<textarea rows={3} maxLength={2000} value={debriefReason} disabled={busy||(!data.debrief_source&&!data.missing_timely_debrief)} onChange={e=>setDebriefReason(e.target.value)}/></label>
-    {!data.debrief_source&&data.missing_timely_debrief&&<label><input type="checkbox" checked={debrief===0} disabled={busy} onChange={e=>setRubric(r=>({...r,debrief:e.target.checked?[0,0,0,0,0]:blank()}))}/> Подтверждаю отсутствие своевременного разбора после истечения часа: 0 баллов.</label>}
+    <label>Обоснование разбора: причины, интересы, институты, результат, политические последствия<textarea aria-label="Обоснование разбора" rows={3} maxLength={2000} value={debriefReason} disabled={busy||(!data.debrief_source&&!data.missing_timely_debrief)} onChange={e=>setDebriefReason(e.target.value)}/></label>
+    {!data.debrief_source&&data.missing_timely_debrief&&<label><input type="checkbox" aria-label="Подтверждаю отсутствие своевременного разбора" checked={debrief===0} disabled={busy} onChange={e=>setRubric(r=>({...r,debrief:e.target.checked?[0,0,0,0,0]:blank()}))}/> Подтверждаю отсутствие своевременного разбора после истечения часа: 0 баллов.</label>}
     {!data.debrief_source&&!data.missing_timely_debrief&&<p>Нет сохранённого разбора для проверки. Нулевой балл нельзя подтвердить до истечения часа.</p>}
     <div><button type="button" className="primary" disabled={busy||!valid} onClick={()=>void save()}>Сохранить проверку</button></div>
-    {data.can_approve&&data.proposed_total!==null&&data.review.reviewed_at&&clean&&<div><p>Итог до предусмотренных правилами снижений: {formatGradeScore(data.proposed_total)} / 3.</p><label><input type="checkbox" checked={policyConfirmed} disabled={busy} onChange={e=>setPolicyConfirmed(e.target.checked)}/> Подтверждаю методику ВСН 2.0 для этой оценки, включая перераспределение веса только внутри правового критерия при подтверждённой неприменимости.</label><button type="button" className="primary" disabled={busy||!policyConfirmed} onClick={()=>void approve()}>Утвердить оценку ВСН 2.0</button></div>}
+    {data.can_approve&&data.proposed_total!==null&&data.review.reviewed_at&&clean&&<div><p>Итог до предусмотренных правилами снижений: {formatGradeScore(data.proposed_total)} / 3.</p><label><input type="checkbox" aria-label="Подтверждаю методику ВСН 2.0 для этой оценки" checked={policyConfirmed} disabled={busy} onChange={e=>setPolicyConfirmed(e.target.checked)}/> Подтверждаю методику ВСН 2.0 для этой оценки, включая перераспределение веса только внутри правового критерия при подтверждённой неприменимости.</label><button type="button" className="primary" disabled={busy||!policyConfirmed} onClick={()=>void approve()}>Утвердить оценку ВСН 2.0</button></div>}
    </section>
   </>}
   {message&&<p role="status">{message}</p>}
