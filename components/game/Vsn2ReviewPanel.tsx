@@ -10,7 +10,9 @@ type Review={
  duty_items:Duty[];duties_complete:boolean;strategy:number|null;strategy_reason:string|null;
  debrief:number|null;debrief_reason:string|null;debrief_id:string|null;debrief_revision:string|null;reviewed_at:string|null;
 };
+type PersonalEvidence={key:string;label:string;at:string};
 type Preview={
+ personal_evidence:{items:PersonalEvidence[];truncated:boolean};
  total:number|null;strategy:number|null;debrief:number|null;
  ratios:{cases:number|null;duties:number|null;quiz_correct:number|null;quiz_coverage:number|null};
  duties:{votes_due:number;votes_done:number;other_due:number;other_done:number;unknown:number;review_complete:boolean};
@@ -101,6 +103,17 @@ export default function Vsn2ReviewPanel({assessmentId}:{assessmentId:string}){
    </section>
    <section className="gradeApproval">
     <p><strong>Личные обязанности, кроме автоматически учтённых голосований</strong></p>
+    {data.personal_evidence?.items.length>0&&<details>
+     <summary>Зафиксированные личные действия ({data.personal_evidence.items.length})</summary>
+     <p>Действие — только источник для проверки. Оно не доказывает обязанность, качество или правомерность.</p>
+     {data.personal_evidence.items.map(e=><div key={e.key}>
+      <span>{e.label}</span>{' '}
+      <button type="button" disabled={busy||items.length>=200||keys.includes(e.key.toLowerCase())} onClick={()=>{
+       setItems(prev=>[...prev,{key:e.key,reason:e.label,status:'unknown'}]);setComplete(false);
+      }}>Проверить как обязанность</button>
+     </div>)}
+     {data.personal_evidence.truncated&&<p>Показаны последние 200 записей. Полноту перечня необходимо проверить отдельно.</p>}
+    </details>}
     {items.map((x,i)=><div key={i}>
      <label>Идентификатор исторического доказательства<input value={x.key} maxLength={200} disabled={busy} onChange={e=>changeItem(i,{key:e.target.value})}/></label>
      <label>Статус<select value={x.status} disabled={busy} onChange={e=>changeItem(i,{status:e.target.value as DutyStatus})}>{statuses.map(s=><option key={s.value} value={s.value}>{s.label}</option>)}</select></label>
