@@ -30,7 +30,7 @@ import {PROFILE_SETUP_LABELS} from './profileSetup';
 import {currentGameMembers,currentGameProfiles} from './gameRoster';
 import {activeGameRoleTitles,hasActiveGameRole} from './stageRoles';
 
-type PublicAssessment={stage_no:number;auto_score:number;final_score:number|null;status:string};
+type PublicAssessment={stage_no:number;auto_score:number|null;final_score:number|null;status:string};
 type PublicStats={accepted_actions:number;posts:number;votes_cast:number;documents_created:number;activity_entries:number;events_decided:number};
 export default function ProfileView({g,targetUserId,onOpenProfile,onOwnProfile,onStartTutorial,previewAchievementsUserId,readOnly=false,setupStatus=null,setupNotice='',setupFocusVersion=0,onProfileChanged,onFinishSetup,pendingBlitz=0}:{g:ReturnTypeRepublic;targetUserId?:string|null;onOpenProfile?:(id:string)=>void;onOwnProfile?:()=>void;onStartTutorial?:()=>void;previewAchievementsUserId?:string;readOnly?:boolean;setupStatus?:ProfileSetupStatus|null;setupNotice?:string;setupFocusVersion?:number;onProfileChanged?:()=>void;onFinishSetup?:()=>void;pendingBlitz?:number}){
  const {me,game,parties,partyInvitations,partyMandates,averageVsn,myEvaluations,politicalPosts,ballots,formalDocuments,activities,saveProfile,teacher}=g;
@@ -123,9 +123,9 @@ export default function ProfileView({g,targetUserId,onOpenProfile,onOwnProfile,o
  if(!me||!target)return null;
  // Exactly the same stage scores used by the journal's Σ column:
  // one score per stage; the approved teacher score replaces its draft.
- const counted=publicScores.map(s=>Number(s.status==='final'?(s.final_score??s.auto_score):s.auto_score)).filter(Number.isFinite);
+ const counted=publicScores.map(s=>s.status==='final'?(s.final_score??s.auto_score):s.auto_score).filter((score):score is number=>score!==null&&Number.isFinite(score));
  const scoreTotal=counted.reduce((sum,score)=>sum+score,0);
- const scoreTotalLabel=scoresLoaded?new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(scoreTotal):'—';
+ const scoreTotalLabel=scoresLoaded&&counted.length?new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(scoreTotal):'—';
  const numberOfPosts=politicalPosts.filter(p=>p.author_id===target.user_id).length;
  const numberOfVotes=ballots.filter(b=>b.voter_id===target.user_id).length;
  const numberOfDocuments=formalDocuments.filter(d=>d.author_id===target.user_id).length;

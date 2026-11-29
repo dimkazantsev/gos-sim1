@@ -11,7 +11,7 @@ assert(profile.includes('.filter(a=>a.user_id===userId)'),'Only selected profile
 assert(profile.includes("s.status==='final'?(s.final_score??s.auto_score):s.auto_score"),'Teacher final mark must replace draft, never add to it');
 assert(profile.includes('Number.isFinite'),'Discard invalid numeric values');
 assert(profile.includes('counted.reduce((sum,score)=>sum+score,0)'),'Display total, not mean');
-assert(profile.includes("scoresLoaded?new Intl.NumberFormat('ru-RU'"),'Do not misreport zero before the server replies');
+assert(profile.includes("scoresLoaded&&counted.length?new Intl.NumberFormat('ru-RU'"),'Do not misreport zero before the server replies');
 assert(profile.includes('Всего баллов: {scoreTotalLabel}'),'Main chip must show cumulative marks');
 assert(profile.includes('<dt>Сумма баллов</dt><dd>{scoreTotalLabel}</dd>'),'Profile details must agree');
 assert(profile.includes("aria-label={'Сумма баллов: '+scoreTotalLabel}"),'Public stages breakdown must agree');
@@ -27,8 +27,8 @@ assert(css.includes('.profilePage .profileHero{display:flex;align-items:center;g
 assert(css.includes('@media(max-width:700px)'),'Mobile profile layout preserved');
 function total(rows,student){
  return rows.filter(s=>s.user_id===student)
-  .map(s=>Number(s.status==='final'?(s.final_score??s.auto_score):s.auto_score))
-  .filter(Number.isFinite).reduce((sum,score)=>sum+score,0);
+  .map(s=>s.status==='final'?(s.final_score??s.auto_score):s.auto_score)
+  .filter(score=>score!==null&&Number.isFinite(score)).reduce((sum,score)=>sum+score,0);
 }
 const assessments=[];
 for(let stage=1;stage<=16;stage++){
@@ -38,6 +38,10 @@ for(let stage=1;stage<=16;stage++){
 assert.equal(total(assessments,'student-a'),(assessments.filter(x=>x.user_id==='student-a').reduce((a,x)=>a+(x.status==='final'?(x.final_score??x.auto_score):x.auto_score),0)));
 assert.equal(total(assessments,'student-b'),0,'Another student with zeros must not contribute');
 assert.equal(total(assessments,'not-in-game'),0);
+assert.equal(total([{user_id:'student-a',stage_no:1,status:'draft',auto_score:null,final_score:null},{user_id:'student-a',stage_no:2,status:'final',auto_score:3,final_score:2}],'student-a'),2);
+assert(grades.includes('if(score!==null&&Number.isFinite(score)){stats.sum+=score;stats.graded++;}'),'Pending review does not reduce the mean');
+assert(grades.includes('stats.pending>0'),'Pending filter still includes unscored reviews');
+assert(profile.includes('score!==null&&Number.isFinite(score)'),'Null must not become numeric zero');
 assert.equal(total([{user_id:'student-a',stage_no:1,status:'final',auto_score:3,final_score:1}], 'student-a'),1,'Teacher-approved result supersedes automatic result');
 assert.equal(total([{user_id:'student-a',stage_no:1,status:'draft',auto_score:1.25,final_score:null}], 'student-a'),1.25);
 const all=Array.from({length:40},(_,i)=>({user_id:'s'+i,stage_no:1,status:'final',auto_score:3,final_score:i%4}));

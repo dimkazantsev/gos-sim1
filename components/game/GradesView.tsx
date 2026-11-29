@@ -18,7 +18,7 @@ import {stageAnalysisPhase} from './stageAnalysisWindow';
 import analysisNoticeStyles from './MandatoryStageAnalysis.module.css';
 
 type Assessment={
- id:string;game_id:string;stage_no:number;user_id:string;auto_score:number;final_score:number|null;
+ id:string;game_id:string;stage_no:number;user_id:string;auto_score:number|null;final_score:number|null;
  status:'draft'|'final';criterion_law:boolean;criterion_strategy:boolean;criterion_debrief:boolean;
  public_rationale:string;last_run_type:string;last_auto_at:string|null;revision_count:number;
  teacher_note:string|null;finalized_at:string|null
@@ -106,19 +106,19 @@ export default function GradesView({g,compact=false,previewUserId,onOpenProfile,
  const students=members.filter(m=>m.kind==='student'&&(!safePreviewUserId||m.user_id===safePreviewUserId));
  const activeStudentCount=students.filter(m=>!m.roster_archived_at).length;
  const gradeByStudent=useMemo(()=>{
-  const totals=new Map<string,{sum:number;final:number;graded:number}>();
+  const totals=new Map<string,{sum:number;final:number;graded:number;pending:number}>();
   for(const a of rows){
-   const stats=totals.get(a.user_id)||{sum:0,final:0,graded:0};
-   stats.sum+=shownScore(a)??0;
-   if(a.status==='final')stats.final++;
-   stats.graded++;
+   const stats=totals.get(a.user_id)||{sum:0,final:0,graded:0,pending:0};
+   const score=shownScore(a);
+   if(score!==null&&Number.isFinite(score)){stats.sum+=score;stats.graded++;}
+   if(a.status==='final')stats.final++;else stats.pending++;
    totals.set(a.user_id,stats);
   }
-  const map=new Map<string,{sum:number;average:number|null;final:number;graded:number}>();
+  const map=new Map<string,{sum:number;average:number|null;final:number;graded:number;pending:number}>();
   for(const student of students){
    const stats=totals.get(student.user_id);
    const sum=stats?.sum??0,graded=stats?.graded??0;
-   map.set(student.user_id,{sum,average:graded?sum/graded:null,final:stats?.final??0,graded});
+   map.set(student.user_id,{sum,average:graded?sum/graded:null,final:stats?.final??0,graded,pending:stats?.pending??0});
   }
   return map;
  },[rows,members]);
@@ -128,7 +128,7 @@ export default function GradesView({g,compact=false,previewUserId,onOpenProfile,
  const sortedStudents=students.filter(s=>{
   const stats=gradeByStudent.get(s.user_id);
   return (!gradeTeam||(s.team||s.group_name||'')===gradeTeam)&&
-   (!gradeOnlyPending||!!stats&&stats.final<stats.graded)&&
+   (!gradeOnlyPending||!!stats&&stats.pending>0)&&
    (!gradeSearch||[s.full_name,s.team||'',s.group_name||'',s.role_title||''].some(v=>v.toLocaleLowerCase('ru').includes(gradeSearch.trim().toLocaleLowerCase('ru'))));
  }).sort((a,b)=>{
   const av=gradeByStudent.get(a.user_id),bv=gradeByStudent.get(b.user_id);
@@ -212,7 +212,7 @@ export default function GradesView({g,compact=false,previewUserId,onOpenProfile,
     const safeRows:Assessment[]=publicRows
     .map(a=>({...a,id:'public-'+a.user_id+'-'+a.stage_no,game_id:game.id,
       criterion_law:false,criterion_strategy:false,criterion_debrief:false,
-      public_rationale:'',last_run_type:'',last_auto_at:null,revision_count:0,
+      public_rationale:a.status==='draft'&&a.auto_score===null?'ВСН 2.0. Ожидает проверки.':'',last_run_type:'',last_auto_at:null,revision_count:0,
       teacher_note:null,finalized_at:null}));
     if(me?.kind==='student'&&authId===me.user_id){
      const own=await supabase.from('stage_assessments').select(ASSESSMENT_COLUMNS).eq('game_id',game.id).eq('user_id',me.user_id).order('stage_no').abortSignal(signal);
@@ -245,28 +245,29 @@ export default function GradesView({g,compact=false,previewUserId,onOpenProfile,
 
  const currentStage=stages.find(s=>s.status==='open');
  const eligibleDebriefStages=stages.filter(s=>s.status==='open'||s.status==='completed');
- const targetDebriefStage=debriefStage??currentStage?.stage_no??eligibleDebriefStages.at(-1)?.stage_no??null;
+ const activeDebrief=eligibleDebriefStages.find(s=>stageAnalysisPhase(s,analysisClock)==='active');
+ const targetDebriefStage=debriefStage??activeDebrief?.stage_no??currentStage?.stage_no??eligibleDebriefStages.at(-1)?.stage_no??null;
  useEffect(()=>setExpiredNoticeStage(null),[game?.id,me?.user_id,targetDebriefStage]);
  const targetDebrief=targetDebriefStage?stages.find(s=>s.stage_no===targetDebriefStage):undefined;
  const targetAssessment=targetDebriefStage?rows.find(r=>r.user_id===me?.user_id&&r.stage_no===targetDebriefStage):undefined;
- const targetDeadline=targetDebrief?.deadline;
+ const targetCompletedAt=targetDebrief?.completed_at;
  useEffect(()=>{
   const sync=()=>{if(document.visibilityState==='visible')setAnalysisClock(Date.now())};
   sync();
-  if(!targetDeadline||targetDebrief?.status!=='open')return;
-  const end=Date.parse(targetDeadline),now=Date.now();
-  const next=[end-3600000,end].filter(t=>Number.isFinite(t)&&t>now).sort((a,b)=>a-b)[0];
+  if(!targetCompletedAt||targetDebrief?.status!=='completed')return;
+  const start=Date.parse(targetCompletedAt),now=Date.now();
+  const next=start+3600000>now&&Number.isFinite(start)?start+3600000:undefined;
   const timer=next===undefined?null:window.setTimeout(()=>setAnalysisClock(Date.now()),Math.max(1,next-now+25));
   window.addEventListener('focus',sync);document.addEventListener('visibilitychange',sync);
   return()=>{if(timer!==null)window.clearTimeout(timer);window.removeEventListener('focus',sync);document.removeEventListener('visibilitychange',sync)};
- },[targetDeadline,targetDebrief?.status,targetDebriefStage]);
+ },[targetCompletedAt,targetDebrief?.status,targetDebriefStage]);
  const analysisPhase=targetDebrief?stageAnalysisPhase(targetDebrief,analysisClock):'unavailable';
  const canWriteDebrief=!!me&&me.kind==='student'&&authId===me.user_id&&analysisPhase==='active';
- const analysisWindowNote=analysisPhase==='expired'?'Этап уже завершён. Отправка анализа недоступна.'
-  :analysisPhase==='early'?'Сдача анализа откроется за час до окончания этапа.'
-  :analysisPhase==='unavailable'?'Преподаватель ещё не установил срок окончания этапа.'
+ const analysisWindowNote=analysisPhase==='expired'?'Час на анализ завершён. Отправка недоступна.'
+  :analysisPhase==='early'?'Сдача анализа откроется после завершения этапа.'
+  :analysisPhase==='unavailable'?'Окно итогового анализа ещё недоступно.'
   :targetAssessment?.status==='final'?'Оценка уже утверждена; отправка анализа не изменит итоговый балл.'
-  :'Сдайте анализ до окончания этапа.';
+  :'Сдайте анализ в течение часа после завершения этапа.';
  const savedDebrief=targetDebriefStage==null?undefined:debriefRows.find(d=>d.stage_no===targetDebriefStage);
  useEffect(()=>{if(me?.kind!=='student'||targetDebriefStage==null)return;setDebrief(savedDebrief?.body||'')},[targetDebriefStage,savedDebrief?.body,me?.user_id]);
  const myRows=rows.filter(r=>r.user_id===me?.user_id);
@@ -341,7 +342,7 @@ export default function GradesView({g,compact=false,previewUserId,onOpenProfile,
   setBusy(false);
  }
  async function submitDebrief(){
-  if(!game||!targetDebrief||debrief.trim().length<40)return;
+  if(!game||!targetDebrief||!canWriteDebrief||busy||stageAnalysisPhase(targetDebrief,Date.now())!=='active'||debrief.trim().length<40)return;
   setBusy(true);
   const r=await supabase.rpc('submit_stage_debrief',{p_game_id:game.id,p_stage_no:targetDebrief.stage_no,p_body:debrief.trim()});
   if(r.error)g.setError(r.error.message);else await load()
@@ -359,7 +360,7 @@ export default function GradesView({g,compact=false,previewUserId,onOpenProfile,
      <header className={analysisNoticeStyles.heading}>
       <small>ГОС.ID · АНАЛИЗ ЭТАПА</small>
       <h2 id="grade-expired-stage-title">Этап {expiredNoticeStage} · {stages.find(s=>s.stage_no===expiredNoticeStage)?.title||'Завершённый этап'}</h2>
-      <p id="grade-expired-stage-description">Этап уже завершён. Отправить или изменить анализ этого этапа нельзя.</p>
+      <p id="grade-expired-stage-description">Час на итоговый анализ завершён. Отправить или изменить анализ этого этапа нельзя.</p>
      </header>
      <div className={analysisNoticeStyles.content}><p>Уже сданные анализы сохраняются.</p></div>
      <footer className={analysisNoticeStyles.footer}><button type="button" className="secondary" onClick={()=>setExpiredNoticeStage(null)}>Понятно</button></footer>
@@ -423,7 +424,7 @@ export default function GradesView({g,compact=false,previewUserId,onOpenProfile,
       <StyledSelect label="Этап для итогового разбора" value={String(targetDebriefStage??'')} onChange={v=>setDebriefStage(Number(v))} options={eligibleDebriefStages.map(stage=>({value:String(stage.stage_no),label:stage.stage_no+'. '+stage.title}))}/>
       <div className="gradesDebriefPrompt"><b>Кому предназначен разбор</b><p>Этот текст вы отправляете для проверки итогового анализа этапа. Укажите причины и цели действий, интересы сторон, применённые правила, результаты и политические последствия.</p><p>В чате «Вне игры» можно подробнее обсуждать закономерности, аргументы и альтернативные решения. Преподаватель может учесть содержательное обсуждение и повысить итоговую оценку.</p><small>{analysisWindowNote}</small></div>
      </div>
-     <label className="gradesDebriefEditor"><span>Ваш итоговый разбор</span><textarea aria-label="Итоговый разбор этапа" rows={7} value={debrief} readOnly={!canWriteDebrief} disabled={!canWriteDebrief&&targetDebrief?.status!=='completed'} onClick={()=>{if(targetDebrief?.status==='completed')setExpiredNoticeStage(targetDebrief.stage_no)}} onKeyDown={event=>{if(targetDebrief?.status==='completed'&&(event.key==='Enter'||event.key.length===1)){event.preventDefault();setExpiredNoticeStage(targetDebrief.stage_no)}}} onChange={e=>setDebrief(e.target.value)} placeholder={!canWriteDebrief?analysisWindowNote:'Изложите содержательный анализ выбранного этапа…'}/></label>
+     <label className="gradesDebriefEditor"><span>Ваш итоговый разбор</span><textarea aria-label="Итоговый разбор этапа" rows={7} value={debrief} readOnly={!canWriteDebrief} disabled={!canWriteDebrief&&targetDebrief?.status!=='completed'} onClick={()=>{if(targetDebrief&&analysisPhase==='expired')setExpiredNoticeStage(targetDebrief.stage_no)}} onKeyDown={event=>{if(targetDebrief&&analysisPhase==='expired'&&(event.key==='Enter'||event.key.length===1)){event.preventDefault();setExpiredNoticeStage(targetDebrief.stage_no)}}} onChange={e=>setDebrief(e.target.value)} placeholder={!canWriteDebrief?analysisWindowNote:'Изложите содержательный анализ выбранного этапа…'}/></label>
     </div>
     <footer className="gradesDebriefFooter"><div aria-live="polite"><strong>{canWriteDebrief?debrief.trim().length+' знаков':analysisWindowNote}</strong><span>Минимум 40 знаков для отправки</span></div><button type="button" className="primary" disabled={!canWriteDebrief||busy||debrief.trim().length<40} onClick={()=>void submitDebrief()}>{busy?'Сохранение…':'Сдать / обновить разбор'}</button></footer>
    </section>}
