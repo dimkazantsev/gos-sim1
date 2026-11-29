@@ -35,6 +35,7 @@ export default function DeadlineControl({g,stageNo}:{g:ReturnTypeRepublic;stageN
  const [rule,setRule]=useState<DeadlineRule|null>(null);
  const [hasMore,setHasMore]=useState(false);
  const [pageBusy,setPageBusy]=useState(false);
+ const [refreshIssue,setRefreshIssue]=useState('');
  const [partyId,setPartyId]=useState('');
  const [userId,setUserId]=useState('');
  const [targetType,setTargetType]=useState<'party'|'student'>('party');
@@ -52,7 +53,7 @@ export default function DeadlineControl({g,stageNo}:{g:ReturnTypeRepublic;stageN
  const readState=reads.current,scopeCurrent=()=>alive.current&&activeScope.current===scope;
  useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[]);
  useEffect(()=>{
-  setRows([]);setRule(null);setHasMore(false);setPageBusy(false);setTargetType('party');setPartyId('');setUserId('');setNote('');setBusy(false);setApplyOpen(false);setDataScope(scope);
+  setRows([]);setRule(null);setHasMore(false);setPageBusy(false);setRefreshIssue('');setTargetType('party');setPartyId('');setUserId('');setNote('');setBusy(false);setApplyOpen(false);setDataScope(scope);
   return()=>{readState.cancel?.()};
  },[scope]);
  async function load(background=false){
@@ -75,9 +76,16 @@ export default function DeadlineControl({g,stageNo}:{g:ReturnTypeRepublic;stageN
      if(scopeCurrent()&&!controller.signal.aborted&&(!passive||document.visibilityState==='visible')){
       if(!incidents.error){const page=(incidents.data||[]) as DeadlineIncident[];setRows(page.slice(0,loadedCount));setHasMore(page.length>loadedCount)}
       if(!rules.error)setRule(rules.data as DeadlineRule|null);
-      if(incidents.error||rules.error)setError(userError(incidents.error||rules.error));
+      if(incidents.error||rules.error){
+       setRefreshIssue('Не удалось обновить список последствий. Показаны последние полученные данные.');
+       state.queued=false;
+      }else setRefreshIssue('');
      }
-    }catch(error){if(scopeCurrent()&&(!passive||document.visibilityState==='visible'))setError(userError(error))}
+    }catch(error){
+     state.queued=false;
+     if(scopeCurrent()&&(!passive||document.visibilityState==='visible'))
+      setRefreshIssue('Не удалось обновить список последствий. Показаны последние полученные данные.');
+    }
     finally{clearTimeout(timeout);state.cancel=null}
    }while(state.queued&&scopeCurrent());
   })().finally(()=>{state.promise=null});
@@ -182,7 +190,7 @@ export default function DeadlineControl({g,stageNo}:{g:ReturnTypeRepublic;stageN
  const guide=configuredConsequence==='none'?null:CONSEQUENCES[configuredConsequence];
  const partyRuleReady=configuredConsequence!=='none'&&configuredMagnitude>0;
  const studentRuleReady=penaltyPoints>0;
- const canApplyRule=overdue&&(partyRuleReady||studentRuleReady);
+ const canApplyRule=!refreshIssue&&overdue&&(partyRuleReady||studentRuleReady);
 
  return <section className={'deadlineControl '+(overdue?'overdue':'')}>
   <div className={'deadlineControlTop '+(teacher?'hasAction':'')}>
@@ -208,6 +216,7 @@ export default function DeadlineControl({g,stageNo}:{g:ReturnTypeRepublic;stageN
    </button>}
   </div>
 
+  {refreshIssue&&<div className="deadlineLoadMore" role="status"><p>{refreshIssue}</p><button type="button" className="secondary" onClick={()=>void load()}>Повторить обновление</button></div>}
   {teacher&&applyOpen&&<div className="deadlineViolationBackdrop" role="presentation" onMouseDown={e=>{if(e.target===e.currentTarget)setApplyOpen(false)}}>
    <section ref={applyDialogRef} className="deadlineViolationPanel" role="dialog" aria-modal="true" aria-labelledby="deadline-violation-title" tabIndex={-1} onMouseDown={e=>e.stopPropagation()}>
     <header className="deadlineViolationHeader">
@@ -249,7 +258,7 @@ export default function DeadlineControl({g,stageNo}:{g:ReturnTypeRepublic;stageN
 
     <footer className="deadlineViolationFooter">
      <button type="button" className="secondary" onClick={()=>setApplyOpen(false)} disabled={busy}>Отмена</button>
-     <button type="button" className="primary" disabled={busy||(targetType==='party'?!partyId:!userId)} onClick={()=>void record()}>{busy?'Применение…':'Применить правило'}</button>
+     <button type="button" className="primary" disabled={busy||!!refreshIssue||(targetType==='party'?!partyId:!userId)} onClick={()=>void record()}>{busy?'Применение…':'Применить правило'}</button>
     </footer>
    </section>
   </div>}

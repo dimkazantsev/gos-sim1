@@ -2797,11 +2797,17 @@ export function useRepublicGame(gameId:string){
 
   async function configureStageDeadline(stageNo:number,deadline:string|null,inclusive:boolean,penalty:number,description:string,consequenceType:'none'|'representation_loss'|'regional_seat_loss'|'ghost_risk'|'presidential_rating_loss'='none',consequenceMagnitude:number|null=null){
    if(!teacher){setError('Настройки этапов доступны только преподавателю.');return false}
+   const epoch=readEpoch.current,uid=authUser.current;
    const r=await supabase.rpc('configure_stage_deadline_rule',{p_game_id:gameId,p_stage_no:stageNo,p_deadline:deadline,
     p_inclusive:inclusive,p_penalty_points:penalty,p_penalty_description:description,
     p_consequence_type:consequenceType,p_consequence_magnitude:consequenceMagnitude});
+   if(!alive.current||activeGameRef.current!==gameId||epoch!==readEpoch.current||uid!==authUser.current)return false;
    if(r.error){setError(r.error.message);return false}
-   await refresh();
+   // The confirmed RPC updates only the deadline, its rule and the audit log.
+   // Reflect the committed deadline immediately; the existing Realtime channel
+   // and scoped policy event reconcile the authoritative rule. Never reload
+   // identity, budget, chat and all core collections for a single stage edit.
+   setStages(previous=>previous.map(stage=>stage.stage_no===stageNo?{...stage,deadline}:stage));
    if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('gos-stage-policy-updated',{detail:{gameId,stageNo}}));
    return true;
   }
