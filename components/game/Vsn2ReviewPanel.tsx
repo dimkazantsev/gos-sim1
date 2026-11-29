@@ -19,7 +19,10 @@ type Review={
  debrief:number|null;debrief_reason:string|null;debrief_id:string|null;debrief_revision:string|null;reviewed_at:string|null;
 };
 type PersonalEvidence={key:string;label:string;at:string};
+type AuthorityEvent={source:'member'|'office'|'institution'|'municipal'|'access';key:string;at:string;state:Record<string,unknown>|null};
+const authorityLabels={member:'Участие в игре',office:'Должность',institution:'Назначение в орган',municipal:'Муниципальный проект',access:'Ограничение доступа'};
 type Preview={
+ authority_history?:{coverage:'none'|'partial'|'tracked';captured_at:string;truncated:boolean;items:AuthorityEvent[]}|null;
  can_approve:boolean;missing_timely_debrief:boolean;
  proposed_total:number|null;applicability_options:{cases:boolean;duties:boolean;quiz:boolean};
  personal_evidence:{items:PersonalEvidence[];truncated:boolean};
@@ -125,6 +128,7 @@ export default function Vsn2ReviewPanel({assessmentId,onApproved}:{assessmentId:
     <p><strong>Проверочный итог: {data.total===null?'Не определён':formatGradeScore(data.total)+' / 3'}</strong></p>
    </section>
    <section className="gradeApproval">
+    {data.authority_history&&<details><summary>История персональных полномочий</summary><p>{data.authority_history.coverage==='tracked'?'Изменения фиксируются в пределах этапа.':data.authority_history.coverage==='partial'?'История охватывает только часть этапа.':'Достоверной истории полномочий за этот этап нет.'} Запись не подтверждает исполнение обязанности.</p>{data.authority_history.items.map((x,i)=><p key={i}>{new Date(x.at).toLocaleString('ru-RU')} · {authorityLabels[x.source]}: {x.state===null?'прекращено':String(x.state.role||x.state.unit_kind||x.state.kind||x.state.action||'зафиксировано')}{x.state?.status?' · '+(x.state.status==='active'?'действует':x.state.status==='ended'?'прекращено':x.state.status==='pending'?'ожидает подтверждения':'статус зафиксирован'):''}</p>)}{data.authority_history.truncated&&<p>Показаны первые 200 записей. Полноту необходимо проверить отдельно.</p>}</details>}
     <details>
      <summary>Предлагаемый порядок неприменимых компонентов</summary>
      <p>Вес перераспределяется только внутри правового балла. Неизвестные сведения не исключаются. Вариант применяется к Ведомости только при отдельном явном подтверждении методики и утверждении оценки.</p>
@@ -160,10 +164,10 @@ export default function Vsn2ReviewPanel({assessmentId,onApproved}:{assessmentId:
     <label><input type="checkbox" checked={complete} disabled={busy} onChange={e=>setComplete(e.target.checked)}/> Подтверждён полный перечень доступных персональных обязанностей</label>
     <p>Предлагаемая шкала содержательной оценки: 0 — критерий не раскрыт; 0,1 — раскрыт частично; 0,2 — раскрыт аргументированно. Пять признаков по каждому направлению, до 1 балла. Преподаватель проверяет фактический смысл, а не длину текста или наличие слов.</p>
     <strong>Стратегия и интересы: {component(strategy,1)}</strong>
-    {rubricLabels.strategy.map((label,i)=><label key={label}>{label}<select value={rubric.strategy[i]??''} disabled={busy} onChange={e=>{const v=e.target.value;setRubric(r=>({...r,strategy:r.strategy.map((x,j)=>j===i?(v===''?null:Number(v) as RubricValue):x)}));}}><option value="">Не проверено</option><option value="0">0 — не раскрыто</option><option value="1">0,10 — частично</option><option value="2">0,20 — аргументированно</option></select></label>)}
+    {rubricLabels.strategy.map((label,i)=><label key={label}>{label}<select aria-label={label} value={rubric.strategy[i]??''} disabled={busy} onChange={e=>{const v=e.target.value;setRubric(r=>({...r,strategy:r.strategy.map((x,j)=>j===i?(v===''?null:Number(v) as RubricValue):x)}));}}><option value="">Не проверено</option><option value="0">0 — не раскрыто</option><option value="1">0,10 — частично</option><option value="2">0,20 — аргументированно</option></select></label>)}
     <label>Обоснование стратегии: цели, интересы, альтернативы, ресурсы, риски и последствия<textarea rows={3} maxLength={2000} value={strategyReason} disabled={busy} onChange={e=>setStrategyReason(e.target.value)}/></label>
     <strong>Разбор этапа: {component(debrief,1)}</strong>
-    {data.debrief_source&&rubricLabels.debrief.map((label,i)=><label key={label}>{label}<select value={rubric.debrief[i]??''} disabled={busy} onChange={e=>{const v=e.target.value;setRubric(r=>({...r,debrief:r.debrief.map((x,j)=>j===i?(v===''?null:Number(v) as RubricValue):x)}));}}><option value="">Не проверено</option><option value="0">0 — не раскрыто</option><option value="1">0,10 — частично</option><option value="2">0,20 — аргументированно</option></select></label>)}
+    {data.debrief_source&&rubricLabels.debrief.map((label,i)=><label key={label}>{label}<select aria-label={label} value={rubric.debrief[i]??''} disabled={busy} onChange={e=>{const v=e.target.value;setRubric(r=>({...r,debrief:r.debrief.map((x,j)=>j===i?(v===''?null:Number(v) as RubricValue):x)}));}}><option value="">Не проверено</option><option value="0">0 — не раскрыто</option><option value="1">0,10 — частично</option><option value="2">0,20 — аргументированно</option></select></label>)}
     <label>Обоснование разбора: причины, интересы, институты, результат, политические последствия<textarea rows={3} maxLength={2000} value={debriefReason} disabled={busy||(!data.debrief_source&&!data.missing_timely_debrief)} onChange={e=>setDebriefReason(e.target.value)}/></label>
     {!data.debrief_source&&data.missing_timely_debrief&&<label><input type="checkbox" checked={debrief===0} disabled={busy} onChange={e=>setRubric(r=>({...r,debrief:e.target.checked?[0,0,0,0,0]:blank()}))}/> Подтверждаю отсутствие своевременного разбора после истечения часа: 0 баллов.</label>}
     {!data.debrief_source&&!data.missing_timely_debrief&&<p>Нет сохранённого разбора для проверки. Нулевой балл нельзя подтвердить до истечения часа.</p>}
