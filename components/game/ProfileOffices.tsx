@@ -7,7 +7,7 @@ import type {ReturnTypeRepublic} from './viewTypes';
 import type {RoleGroup} from './gameOfficeCatalog';
 import {hasActiveGameRole} from './stageRoles';
 type Office={id:string;role_title:string;status:string};
-type Membership={id:string;title:string;unit_kind:'committee'|'ministry';assignment_role:'head'|'member'|'deputy';linked_office_id:string|null};
+type Membership={id:string;title:string;unit_kind:'committee'|'ministry';assignment_role:'head'|'member'|'deputy';linked_office_id:string|null;mandates?:number};
 type ProfileAppointments={offices:Office[];memberships:Membership[]};
 const EMPTY_APPOINTMENTS:ProfileAppointments={offices:[],memberships:[]};
 function membershipTitle(m:Membership){
@@ -18,7 +18,8 @@ function membershipTitle(m:Membership){
  return (m.assignment_role==='head'?'Председатель комитета':m.assignment_role==='deputy'?'Заместитель председателя комитета':'Член комитета')+' Государственной Думы '+suffix;
 }
 function membershipCaption(m:Membership){
- return m.assignment_role==='head'?'Руководитель органа':m.assignment_role==='deputy'?'Заместитель руководителя':'Член органа';
+ const label=m.assignment_role==='head'?'Руководитель органа':m.assignment_role==='deputy'?'Заместитель руководителя':'Член органа';
+ return label+(m.unit_kind==='committee'&&Number(m.mandates)>0?' · Мандатов: '+m.mandates:'');
 }
 export default function ProfileOffices({g,userId,readOnly=false,roleGroups,catalogReady,catalogError}:{g:ReturnTypeRepublic;userId:string;readOnly?:boolean;roleGroups:RoleGroup[];catalogReady:boolean;catalogError:string}){
  const students=g.members.filter(m=>m.kind==='student');
@@ -63,7 +64,7 @@ export default function ProfileOffices({g,userId,readOnly=false,roleGroups,catal
   {g.teacher&&<label className="officeStudentPicker">Студент<select aria-label="Студент для назначения роли" value={targetId} onChange={e=>{setTargetId(e.target.value);setNotice('')}}>{!students.length&&<option value="">В игре пока нет студентов</option>}{students.map(m=><option key={m.user_id} value={m.user_id}>{m.full_name}</option>)}</select></label>}
   {target?.kind==='student'&&<>
    {loaded?<p className="officeRoleExplanation">Назначений: <strong>{active.length+extraMemberships.length}</strong>. Действующих должностей: {active.length}; дополнительных назначений в органах: {extraMemberships.length}.</p>:<p className="officeRoleExplanation" role="status">Сведения о назначениях загружаются.</p>}
-   <div className="officeCards">{offices.map(o=><article key={o.id} className={o.status==='pending'?'pending':''}><span className="officeIcon">{o.status==='active'?<ShieldCheck/>:<Clock3/>}</span><div><h3>{o.role_title}</h3><p>{o.status==='pending'?'Ожидает утверждения':'Полномочия действуют'}{memberships.filter(m=>m.linked_office_id===o.id).map(m=><span key={m.id}> · {membershipCaption(m)}</span>)}</p></div>{g.teacher&&!readOnly&&<div className="officeActions">{o.status==='pending'&&<button disabled={busy} onClick={()=>void review(o.id,true)}>Назначить</button>}<button disabled={busy} onClick={()=>void review(o.id,false)}>{o.status==='pending'?'Отклонить':'Снять'}</button></div>}</article>)}{extraMemberships.map(m=><article key={'membership:'+m.id}><span className="officeIcon"><ShieldCheck/></span><div><h3>{membershipTitle(m)}</h3><p>Назначение в составе органа</p></div></article>)}{loaded&&!offices.length&&!extraMemberships.length&&<p>Назначенных ролей пока нет.</p>}</div>
+   <div className="officeCards">{offices.map(o=><article key={o.id} className={o.status==='pending'?'pending':''}><span className="officeIcon">{o.status==='active'?<ShieldCheck/>:<Clock3/>}</span><div><h3>{o.role_title}</h3><p>{o.status==='pending'?'Ожидает утверждения':'Полномочия действуют'}{memberships.filter(m=>m.linked_office_id===o.id).map(m=><span key={m.id}> · {membershipCaption(m)}</span>)}</p></div>{g.teacher&&!readOnly&&<div className="officeActions">{o.status==='pending'&&<button disabled={busy} onClick={()=>void review(o.id,true)}>Назначить</button>}<button disabled={busy} onClick={()=>void review(o.id,false)}>{o.status==='pending'?'Отклонить':'Снять'}</button></div>}</article>)}{extraMemberships.map(m=><article key={'membership:'+m.id}><span className="officeIcon"><ShieldCheck/></span><div><h3>{membershipTitle(m)}</h3><p>Назначение в составе органа{m.unit_kind==='committee'&&Number(m.mandates)>0?' · Мандатов: '+m.mandates:''}</p></div></article>)}{loaded&&!offices.length&&!extraMemberships.length&&<p>Назначенных ролей пока нет.</p>}</div>
    {canInitiate&&loaded&&<div className="officeAssignmentForm officeAssignmentFormRefined">
     <div className="officeAssignmentPicker">
      <label>Добавить должность
