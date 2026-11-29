@@ -354,7 +354,7 @@ with a as (
       count(*) filter(where x->>'status'='fulfilled') known_done,
       count(*) filter(where x->>'status'='unknown') unknown_count
     from jsonb_array_elements(coalesce(r.duty_items,'[]'::jsonb)) x
-    where not exists(select 1 from jsonb_array_elements(sp.items) k where k->>'key'=lower(trim(x->>'key')))
+    where not exists(select 1 from jsonb_array_elements(sp.items) k where k->>'key'=lower(trim(x->>'key')) or coalesce(k->'aliases','[]'::jsonb) ? lower(trim(x->>'key')))
       and not (a.stage_no=10 and exists(select 1 from public.formal_documents f
         where f.game_id=a.game_id and f.stage_no=10 and f.author_id=a.user_id
           and lower(trim(x->>'key')) in ('formal_documents:'||f.id::text,'formal_document_history:'||f.id::text||':зарегистрировано послание президента')
@@ -480,7 +480,7 @@ begin
   preview:=public.get_vsn2_review(a.id);
   if preview is null then raise exception 'Окно оценки изменилось'; end if;
   if exists(select 1 from jsonb_array_elements(p_duty_items) x cross join jsonb_array_elements(preview->'duties'->'verified_special') k
-    where lower(trim(x->>'key'))=k->>'key') then raise exception 'Это личное действие уже учтено автоматически'; end if;
+    where lower(trim(x->>'key'))=k->>'key' or coalesce(k->'aliases','[]'::jsonb) ? lower(trim(x->>'key'))) then raise exception 'Это личное действие уже учтено автоматически'; end if;
   if exists(select 1 from jsonb_each(p_applicability) e
     where e.key in ('cases','duties','quiz') and e.value='true'::jsonb
     and coalesce(preview->'applicability_options'->>e.key,'false')<>'true')
@@ -644,12 +644,103 @@ AS $function$
      and exists(select 1 from public.game_stages s where s.game_id=p_game and s.stage_no=16 and s.status='completed' and s.completed_at=p_end)
      and private.vsn2_student_eligible_throughout(p_game,p_user,p_start,p_end)
      and not exists(select 1 from public.game_final_surveys b where b.game_id=p_game and b.user_id=p_user)
+
+ ), extra_actions as (
+   -- A category is one duty, not one point per repeated submission. Each source
+   -- alias is retained so it cannot be added a second time during manual review.
+   select 'ksrf:electoral_proposal' key,'Личное представление предложения об избирательной системе'::text label,
+     'parliamentary_election_rules:'||d.id::text alias
+   from public.parliamentary_election_rules d
+   where p_stage=2 and d.game_id=p_game and d.proposed_by=p_user
+     and d.created_at between p_start and p_end and d.queued_at between d.created_at and p_end
+     and private.vsn2_student_eligible_throughout(p_game,p_user,d.created_at,d.created_at)
+   union all
+   select 'ksrf:regional_proposal','Личное представление предложения о распределении регионов',
+     'regional_election_rules:'||d.id::text
+   from public.regional_election_rules d
+   where p_stage=3 and d.game_id=p_game and d.proposed_by=p_user
+     and d.created_at between p_start and p_end and d.queued_at between d.created_at and p_end
+     and private.vsn2_student_eligible_throughout(p_game,p_user,d.created_at,d.created_at)
+   union all
+   select 'presidential_campaign:submission','Личная подача агитационного материала кандидатом',
+     'presidential_campaign_materials:'||m.id::text
+   from public.presidential_campaign_materials m
+   join public.presidential_candidates c on c.id=m.candidate_id and c.game_id=m.game_id
+   where p_stage=7 and m.game_id=p_game and m.author_id=p_user and c.user_id=p_user
+     and m.created_at between p_start and p_end
+     and private.vsn2_student_eligible_throughout(p_game,p_user,m.created_at,m.created_at)
+   union all
+   select 'government_nomination:'||n.office_key,'Внесение кандидатуры на должность · '||n.office_key,
+     case when n.formal_document_id is not null then 'formal_documents:'||n.formal_document_id::text
+          else 'government_nominations:'||n.id::text end
+   from public.government_nominations n
+   where p_stage in (8,9) and n.stage_no=p_stage and n.game_id=p_game and n.nominated_by=p_user
+     and ((p_stage=8 and n.office_kind='prime_minister') or
+          (p_stage=9 and n.office_kind in ('deputy_pm','duma_minister','security_minister')))
+     and n.created_at between p_start and p_end
+     and private.vsn2_student_eligible_throughout(p_game,p_user,n.created_at,n.created_at)
+   union all
+   select 'government_structure:submission','Представление структуры Правительства',
+     'government_structures:'||s.game_id::text||':submission'
+   from public.government_structures s
+   where p_stage=8 and s.game_id=p_game and s.proposed_by=p_user and s.status in ('submitted','approved','revision')
+     and s.submitted_at between p_start and p_end
+     and private.vsn2_student_eligible_throughout(p_game,p_user,s.submitted_at,s.submitted_at)
+   union all
+   select 'government_structure:decision','Решение по представленной структуре Правительства',
+     case when s.formal_document_id is not null then 'formal_documents:'||s.formal_document_id::text
+          else 'government_structures:'||s.game_id::text||':decision' end
+   from public.government_structures s
+   where p_stage=8 and s.game_id=p_game and s.reviewed_by=p_user and s.status in ('approved','revision')
+     and s.reviewed_at between p_start and p_end and s.submitted_at<=s.reviewed_at
+     and private.vsn2_student_eligible_throughout(p_game,p_user,s.reviewed_at,s.reviewed_at)
+   union all
+   select 'institution_meeting_records:'||m.institution_key||':minutes_approval','Утверждение протокола заседания',
+     'institution_meeting_records:'||m.institution_key||':minutes_approval'
+   from public.institution_meeting_records m
+   where m.game_id=p_game and m.stage_no=p_stage
+     and ((p_stage in (2,3) and m.institution_key='ksrf') or (p_stage in (4,5,12) and m.institution_key='gd'))
+     and m.minutes_approved_by=p_user and m.minutes_document_id is not null
+     and m.minutes_approved_at between p_start and p_end
+     and private.vsn2_student_eligible_throughout(p_game,p_user,m.minutes_approved_at,m.minutes_approved_at)
+   union all
+   select 'formal_document_history:'||h.document_id::text||':направлен в профильный комитет',
+     'Направление зарегистрированного законопроекта в профильный комитет',
+     'formal_document_history:'||h.document_id::text||':направлен в профильный комитет'
+   from public.formal_document_history h join public.formal_documents d on d.id=h.document_id and d.game_id=h.game_id
+   where p_stage=12 and d.stage_no=p_stage and d.workflow_key='bill' and h.game_id=p_game and h.actor_id=p_user
+     and h.action='Направлен в профильный комитет' and h.from_status='registered' and h.to_status='committee'
+     and h.created_at between p_start and p_end
+     and private.vsn2_student_eligible_throughout(p_game,p_user,h.created_at,h.created_at)
+   union all
+   select 'budget_transfer:submission','Личное представление бюджетной заявки',
+     'budget_transfer_requests:'||r.id::text
+   from public.budget_transfer_requests r join public.formal_documents d on d.id=r.document_id and d.game_id=r.game_id
+   where p_stage=13 and d.stage_no=p_stage and r.game_id=p_game and r.created_by=p_user and r.event_case_id is null
+     and r.created_at between p_start and p_end
+     and private.vsn2_student_eligible_throughout(p_game,p_user,r.created_at,r.created_at)
+   union all
+   select 'crisis_responses:'||r.id::text,'Личный ответ на кризис, рассмотренный преподавателем',
+     'crisis_responses:'||r.id::text
+   from public.crisis_responses r join public.game_crises c on c.id=r.crisis_id and c.game_id=r.game_id
+   where p_stage=15 and c.stage_no=p_stage and r.game_id=p_game and r.user_id=p_user
+     and r.status='reviewed' and r.reviewed_by is not null and r.created_at between p_start and p_end
+     and r.reviewed_at between r.created_at and p_end
+     and private.vsn2_student_eligible_throughout(p_game,p_user,r.created_at,r.created_at)
+ ), extra as (
+   select key,min(label) label,'fulfilled'::text status,
+     jsonb_agg(distinct lower(alias) order by lower(alias)) aliases
+   from extra_actions group by key
  ), dedup as (
-   select distinct on(key) key,label,status
-   from (select * from original union all select * from confirmed union all select * from missed) q
-   order by key,status
+   select distinct on(key) key,label,status,aliases
+   from (
+     select key,label,status,'[]'::jsonb aliases from original
+     union all select key,label,status,'[]'::jsonb from confirmed
+     union all select key,label,status,'[]'::jsonb from missed
+     union all select key,label,status,aliases from extra
+   ) q order by key,status
  )
- select coalesce(jsonb_agg(jsonb_build_object('key',key,'label',label,'status',status) order by key),'[]'::jsonb) from dedup
+ select coalesce(jsonb_agg(jsonb_build_object('key',key,'label',label,'status',status,'aliases',aliases) order by key),'[]'::jsonb) from dedup
 $function$;
 
 CREATE OR REPLACE FUNCTION public.get_public_stage_scores(p_game_id uuid)

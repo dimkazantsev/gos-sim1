@@ -30,7 +30,7 @@ assert(workspace.includes('revealResults={teacher||!!outcome||!!mineAnswer}'),'P
 assert(events.includes('showCorrectExplanation&&i===correctIndex'),'Explanation only under best answer');
 assert(!events.includes('EventDecisionFeedback'),'Alternative explanations must not generate a follow-up RPC');
 assert(events.includes("i===correctIndex?'correct':selected?'incorrect'"),'Green best answer and red erroneous choice');
-assert(workspace.includes('const bestIndex=outcome&&c.effect_plan?.best_option_key')&&workspace.includes('correctIndex={bestIndex}'),'Never reveal best answer before final outcome');
+assert(workspace.includes('const bestIndex=outcome&&c.effect_plan?.best_option_key')&&workspace.includes('correctIndex={collectiveMode?null:bestIndex}'),'Never reveal best answer before final outcome');
 assert(staffing.includes('Договоритесь об этом в общем чате'),'Parliamentary committee instructions in place');
 assert(awards.includes("const earned=visibleItems.filter(x=>x.earned_at)"));
 assert(awards.includes("const shown=filter==='earned'?earned:visibleItems.filter(x=>!x.hidden||!!x.earned_at)"),'Earned shelf remains default, hidden unearned conditions are not disclosed');

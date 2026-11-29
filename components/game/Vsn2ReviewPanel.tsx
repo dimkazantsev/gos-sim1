@@ -28,7 +28,7 @@ type Preview={
  personal_evidence:{items:PersonalEvidence[];truncated:boolean};
  total:number|null;strategy:number|null;debrief:number|null;
  ratios:{cases:number|null;duties:number|null;quiz_correct:number|null;quiz_coverage:number|null};
- duties:{votes_due:number;votes_done:number;verified_special:{key:string;label:string;status?:'fulfilled'|'unfulfilled'}[];other_due:number;other_done:number;unknown:number;review_complete:boolean};
+ duties:{votes_due:number;votes_done:number;verified_special:{key:string;label:string;status?:'fulfilled'|'unfulfilled';aliases?:string[]}[];other_due:number;other_done:number;unknown:number;review_complete:boolean};
  review:Review;debrief_source:{id:string;revision:string}|null;
 };
 const statuses:{value:DutyStatus;label:string}[]=[
@@ -79,7 +79,7 @@ export default function Vsn2ReviewPanel({assessmentId,onApproved}:{assessmentId:
  const keys=items.map(x=>x.key.trim().toLowerCase());
  const valid=(strategy===null||strategyReason.trim().length>0)
   &&(debrief===null||((!!data?.debrief_source||(debrief===0&&!!data?.missing_timely_debrief))&&debriefReason.trim().length>0))
-  &&items.every(x=>x.key.trim()&&x.reason.trim()&&!x.key.trim().toLowerCase().startsWith('vote:')&&!data?.duties.verified_special.some(d=>d.key===x.key.trim().toLowerCase()))
+  &&items.every(x=>x.key.trim()&&x.reason.trim()&&!x.key.trim().toLowerCase().startsWith('vote:')&&!data?.duties.verified_special.some(d=>d.key===x.key.trim().toLowerCase()||d.aliases?.includes(x.key.trim().toLowerCase())))
   &&new Set(keys).size===keys.length&&(!complete||items.every(x=>x.status!=='unknown'))
   &&(!(applicability.cases||applicability.duties||applicability.quiz)||!!applicability.reason?.trim());
  async function save(){
@@ -146,7 +146,7 @@ export default function Vsn2ReviewPanel({assessmentId,onApproved}:{assessmentId:
     {data.personal_evidence?.items.length>0&&<details>
      <summary>Зафиксированные личные действия ({data.personal_evidence.items.length})</summary>
      <p>Действие — только источник для проверки. Оно не доказывает обязанность, качество или правомерность.</p>
-     {data.personal_evidence.items.filter(e=>!data.duties.verified_special.some(d=>d.key===e.key)).map(e=><div key={e.key}>
+     {data.personal_evidence.items.filter(e=>!data.duties.verified_special.some(d=>d.key===e.key.trim().toLowerCase()||d.aliases?.includes(e.key.trim().toLowerCase()))).map(e=><div key={e.key}>
       <span>{e.label}</span>{' '}
       <button type="button" disabled={busy||items.length>=200||keys.includes(e.key.toLowerCase())} onClick={()=>{
        setItems(prev=>[...prev,{key:e.key,reason:e.label,status:'unknown'}]);setComplete(false);
