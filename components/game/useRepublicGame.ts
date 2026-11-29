@@ -24,6 +24,7 @@ import {sendChatMedia} from './chatMediaTransport';
 import {analyseVoiceBlob} from './voiceWaveform';
 import {currentGameMembers,currentGameProfiles} from './gameRoster';
 import {coalesceInFlight} from './coalesceInFlight';
+import {boundedIdentityRead} from './boundedIdentityRead';
 import {resolveChatChannelId,visibleChatChannels} from './chatChannelSelection';
 import {mergeChatMessages} from './chatRealtime';
 import {CHAT_HISTORY_PAGE_SIZE,chatHistoryCursorFilter} from './chatHistoryPaging';
@@ -32,6 +33,7 @@ import type {PendingMediaUpload,MediaUploadPhase} from './chatMediaTransport';
 export type RecordingPreview={kind:ChatMediaKind;blob:Blob;url:string;mime:string;fileName:string;channelId:string;duration:number;waveform?:number[]};
 type ReadScope='all'|'core'|'game'|'events'|'documents'|'evaluations'|'crises'|'stages'|'votes'|'members'|'metrics'|'telemetry'|'profiles'|'parties'|'partyDocuments'|'partyRepresentation'|'formal'|'political'|'impact'|'overview'|'channels'|'offices'|'messages'|'pins';
 type ReadTicket={gameId:string;epoch:number;versions:Partial<Record<ReadScope,number>>};
+type IdentityReadResult=readonly [{data:Game|null;error:unknown},{data:Member|null;error:unknown}];
 const BOOTSTRAP_TIMEOUT_MS=20000;
 // A reconciliation may contain several individually bounded requests. Do not
 // mistake a 12s aggregate wall-clock limit for one failed database operation.
@@ -72,6 +74,7 @@ export function useRepublicGame(gameId:string){
  const [game,setGame]=useState<Game|null>(null),[me,setMe]=useState<Member|null>(null),[metrics,setMetrics]=useState<Metric[]>([]),[events,setEvents]=useState<EventItem[]>([]),[memberRows,setMembers]=useState<Member[]>([]);
  const [officeRows,setOfficeRows]=useState<GameOfficeAssignment[]>([]);
  const activeGameRef=useRef(gameId),readEpoch=useRef(0),readVersions=useRef<Partial<Record<ReadScope,number>>>({}),alive=useRef(true),authUser=useRef<string|null|undefined>(undefined),acceptedMember=useRef<Member|null>(null);
+ const identityReads=useRef(new Map<string,Promise<IdentityReadResult>>());
  const formalFullVersion=useRef('');
  // Full document and history are fetched only when one document is opened.
  const formalDetailVersions=useRef(new Map<string,string>());
@@ -1205,12 +1208,17 @@ export function useRepublicGame(gameId:string){
   void refreshChatDirectory();
  },[chatOpen,me?.user_id,gameId,coreLoaded]);
 
- async function readIdentity(userId:string){
-  const r=await supabase.rpc('get_my_game_identity',{p_game:gameId});
-  if(r.error)return [{data:null,error:r.error},{data:null,error:r.error}] as const;
-  const payload=(r.data||{}) as {game?:Game|null;member?:Member|null};
-  const member=payload.member&&payload.member.user_id===userId?payload.member:null;
-  return [{data:payload.game||null,error:null},{data:member,error:null}] as const;
+ function readIdentity(userId:string,label:string):Promise<IdentityReadResult>{
+  // Share only an unfinished request for the same verified game/user/epoch.
+  // No cached authorization, no additional retry and no bypass of RLS.
+  const scope=gameId+':'+userId+':'+readEpoch.current;
+  return coalesceInFlight(identityReads.current,scope,()=>boundedIdentityRead(async signal=>{
+   const r=await supabase.rpc('get_my_game_identity',{p_game:gameId}).abortSignal(signal);
+   if(r.error)return [{data:null,error:r.error},{data:null,error:r.error}] as const;
+   const payload=(r.data||{}) as {game?:Game|null;member?:Member|null};
+   const member=payload.member&&payload.member.user_id===userId?payload.member:null;
+   return [{data:payload.game||null,error:null},{data:member,error:null}] as const;
+  },BOOTSTRAP_TIMEOUT_MS,label));
  }
 
  async function acceptIdentity(g:{data:unknown;error:unknown},m:{data:unknown;error:unknown},userId:string){
@@ -1234,7 +1242,7 @@ export function useRepublicGame(gameId:string){
    const u=auth.data.session?.user;
    if(!u){adoptUser(null);setLoading(false);router.replace('/');return}
    if(adoptUser(u.id)){ticket=startRead('all');if(show)setLoading(true)}
-   let [g,m]=await within(readIdentity(u.id),BOOTSTRAP_TIMEOUT_MS,'Открытие игровой сессии');
+   let [g,m]=await readIdentity(u.id,'Открытие игровой сессии');
    if(!readCurrent(ticket,'all'))return;
    if(g.error||m.error){
     const transient=[g.error,m.error].some(error=>{
@@ -1247,7 +1255,7 @@ export function useRepublicGame(gameId:string){
     // One staggered recovery; do not retry 40 students in sync.
     const retryJitter=[...u.id].reduce((hash,char)=>hash+char.charCodeAt(0),0)%2500;
     await new Promise(resolve=>setTimeout(resolve,4000+retryJitter));
-    [g,m]=await within(readIdentity(u.id),BOOTSTRAP_TIMEOUT_MS,'Повторное открытие игровой сессии');
+    [g,m]=await readIdentity(u.id,'Повторное открытие игровой сессии');
     if(!readCurrent(ticket,'all'))return;
     if(g.error||m.error)throw (g.error||m.error);
    }
@@ -1255,7 +1263,7 @@ export function useRepublicGame(gameId:string){
     const access=await within(supabase.rpc('ensure_my_game_access',{p_game:gameId}),BOOTSTRAP_TIMEOUT_MS,'Проверка доступа к игре');
     if(!readCurrent(ticket,'all'))return;
     if(access.error)throw access.error;
-    [g,m]=await within(readIdentity(u.id),BOOTSTRAP_TIMEOUT_MS,'Чтение доступа к игре');
+    [g,m]=await readIdentity(u.id,'Чтение доступа к игре');
     if(!readCurrent(ticket,'all'))return;
    }
    if(!await acceptIdentity(g,m,u.id)){
@@ -1283,7 +1291,7 @@ export function useRepublicGame(gameId:string){
    if(!uid)return;
    // A small authoritative identity read preserves role revocation and game
    // isolation without downloading the entire game on each recovery tick.
-   const [g,m]=await within(readIdentity(uid),BOOTSTRAP_TIMEOUT_MS,'Проверка доступа к игре');
+   const [g,m]=await readIdentity(uid,'Проверка доступа к игре');
    if(!alive.current||epoch!==readEpoch.current||uid!==authUser.current||activeGameRef.current!==gameId)return;
    if(g.error||m.error)throw g.error||m.error;
    if(!g.data||!m.data){
