@@ -24,32 +24,39 @@ export default function FiscalMacroPanel({g,context,enterpriseCount,enterpriseRe
  const saving=useRef(false),bankSaving=useRef(false),bankRequest=useRef('');
  const [bankOpen,setBankOpen]=useState(false),[bankDraft,setBankDraft]=useState(''),[bankReason,setBankReason]=useState(''),[bankBusy,setBankBusy]=useState(false),[bankError,setBankError]=useState('');
  const [cutoffOpen,setCutoffOpen]=useState(false);
+ const [enterpriseMode,setEnterpriseMode]=useState('all');
  const [enterpriseOpen,setEnterpriseOpen]=useState(false),[enterpriseRegion,setEnterpriseRegion]=useState(''),[enterpriseTarget,setEnterpriseTarget]=useState(''),[enterpriseError,setEnterpriseError]=useState(''),[enterpriseBusy,setEnterpriseBusy]=useState(false);
  const enterpriseSaving=useRef(false),enterpriseScope=[g.game?.id,g.me?.user_id,readOnly].join('|'),enterpriseLive=useRef(enterpriseScope);
  enterpriseLive.current=enterpriseScope;
- useEffect(()=>{setEnterpriseOpen(false);setEnterpriseRegion('');setEnterpriseTarget('');setEnterpriseError('');},[enterpriseScope]);
+ useEffect(()=>{setEnterpriseOpen(false);setEnterpriseMode('all');setEnterpriseRegion('');setEnterpriseTarget('');setEnterpriseError('');},[enterpriseScope]);
  useEffect(()=>{if(context)setDraft(Object.fromEntries(fields.map(([key])=>[key,key==='activity_override'?(context.policy.activity_override==null?'':String(context.policy.activity_override)):key==='inflation'?String(Math.round(context.policy.inflation)):String(context.policy[key]??fnbDefaults[key as keyof typeof fnbDefaults]??'')])));},[context?.policy.updated_at]);
  if(!context)return <p role="status">Загружаются общие параметры бюджетного сценария…</p>;
  const p=context.policy,environment=fiscalEnvironment(context),canEdit=!readOnly&&g.teacher;
  const canEditEnterprises=canEdit&&!!onEnterpriseSaved&&enterpriseCount!==undefined&&enterpriseRegions.length>0;
  const affectedRegion=enterpriseRegions.find(region=>region.region_code===enterpriseRegion);
  const nextRegional=affectedRegion&&enterpriseCount!==undefined&&enterpriseTarget.trim()?enterpriseCorrection(enterpriseCount,affectedRegion.enterprises,Number(enterpriseTarget)):null;
+ const nationalTarget=Number(enterpriseTarget);
+ const nationalValid=enterpriseOpen&&enterpriseMode==='all'&&enterpriseCount!==undefined&&enterpriseTarget.trim()!==''&&Number.isSafeInteger(nationalTarget)&&nationalTarget>=0&&nationalTarget!==enterpriseCount&&nationalTarget<=enterpriseRegions.length*maxRegionalEnterprises&&
+  (enterpriseCount===0||enterpriseRegions.every(region=>Math.ceil(region.enterprises*nationalTarget/enterpriseCount)<=maxRegionalEnterprises));
+ const enterpriseValid=enterpriseMode==='all'?nationalValid:nextRegional!==null;
  function toggleEnterpriseEditor(){
   if(!canEditEnterprises||enterpriseSaving.current)return;
   if(enterpriseOpen){setEnterpriseOpen(false);return}
-  setBankOpen(false);setCutoffOpen(false);setEnterpriseRegion('');setEnterpriseTarget(String(enterpriseCount));setEnterpriseError('');setEnterpriseOpen(true);
+  setBankOpen(false);setCutoffOpen(false);setEnterpriseMode('all');setEnterpriseRegion('');setEnterpriseTarget(String(enterpriseCount));setEnterpriseError('');setEnterpriseOpen(true);
  }
  async function saveEnterpriseCorrection(){
-  if(!canEditEnterprises||!g.game||!affectedRegion||nextRegional===null||enterpriseSaving.current)return;
-  const requestedScope=enterpriseScope,gameId=g.game.id,regionCode=affectedRegion.region_code;
+  if(!canEditEnterprises||!g.game||!enterpriseValid||enterpriseSaving.current)return;
+  const requestedScope=enterpriseScope,gameId=g.game.id;
   enterpriseSaving.current=true;setEnterpriseBusy(true);setEnterpriseError('');setNotice('');
   const abort=new AbortController(),timer=window.setTimeout(()=>abort.abort(),18000);
   try{
-   const r=await supabase.rpc('set_fiscal_parameters',{p_game_id:gameId,p_region:regionCode,p_values:{enterprises:nextRegional}}).abortSignal(abort.signal);
+   const r=enterpriseMode==='all'
+    ?await supabase.rpc('set_fiscal_enterprise_total',{p_game_id:gameId,p_expected_total:enterpriseCount,p_target:nationalTarget}).abortSignal(abort.signal)
+    :await supabase.rpc('set_fiscal_parameters',{p_game_id:gameId,p_region:affectedRegion!.region_code,p_values:{enterprises:nextRegional}}).abortSignal(abort.signal);
    if(enterpriseLive.current!==requestedScope)return;
    if(abort.signal.aborted){setEnterpriseError('Сохранение не подтверждено. Обновите данные перед повторной корректировкой.');return}
    if(r.error){setEnterpriseError(userError(r.error));return}
-   setEnterpriseOpen(false);setNotice('Количество предприятий региона сохранено. Обновляются общая численность и бюджетные расчёты.');
+   setEnterpriseOpen(false);setNotice(enterpriseMode==='all'?'Количество предприятий по стране сохранено. Обновляются региональные данные и бюджетные расчёты.':'Количество предприятий региона сохранено. Обновляются общая численность и бюджетные расчёты.');
    await onEnterpriseSaved?.();
   }catch(e){if(enterpriseLive.current===requestedScope)setEnterpriseError(abort.signal.aborted?'Результат сохранения неизвестен. Обновите данные.':userError(e))}
   finally{window.clearTimeout(timer);enterpriseSaving.current=false;setEnterpriseBusy(false)}
@@ -179,11 +186,13 @@ export default function FiscalMacroPanel({g,context,enterpriseCount,enterpriseRe
  <div className="fiscalMacroStats">{[['Ключевая ставка',quantity(p.key_rate,'% годовых')],['Расчётный курс',quantity(environment.fx,'₽ за 1 доллар')],['Нефть',quantity(p.oil_price,'долларов за баррель')],['Цена отсечения',quantity(p.cutoff_price,'долларов за баррель')],['Инфляция',inflationFormat.format(p.inflation)+' % в год'],['Количество предприятий',enterpriseCount===undefined?'Нет данных':quantity(enterpriseCount,'ед.')],['Деловая активность',quantity(environment.activity*100,'% от исходного уровня')],
 ['ФНБ',shownFnb(p.fnb_total??10000000)],['Доступно из ФНБ',shownFnb(p.fnb_liquid??4490900)]].map(([label,value])=><article key={label}><span>{label}</span>{label==='Ключевая ставка'&&showBankRateControls?<button type="button" className="fiscalMacroBankRateValue" aria-expanded={bankOpen} aria-controls="fiscal-bank-rate-controls" aria-label={'Изменить ключевую ставку. Текущая ставка: '+value} onClick={toggleBankRate}><b>{value}</b><small>Изменить ставку</small></button>:label==='Цена отсечения'&&canViewCutoff?<button type="button" className="fiscalMacroBankRateValue" aria-expanded={cutoffOpen} aria-controls="fiscal-cutoff-proposal" aria-label={'Предложить изменение цены отсечения. Текущая цена: '+value} onClick={()=>{setBankOpen(false);setEnterpriseOpen(false);setCutoffOpen(current=>!current)}}><b>{value}</b><small>Предложить изменение</small></button>:label==='Количество предприятий'&&canEditEnterprises?<button type="button" className="fiscalMacroBankRateValue" aria-expanded={enterpriseOpen} aria-controls="fiscal-enterprise-editor" aria-label={'Изменить количество предприятий. Текущее количество: '+value} onClick={toggleEnterpriseEditor}><b>{value}</b><small>Изменить количество</small></button>:<b>{value}</b>}</article>)}</div>
  {enterpriseOpen&&canEditEnterprises&&<div id="fiscal-enterprise-editor" className="fiscalMacroBankDecision" role="group" aria-label="Корректировка количества предприятий">
-  <div className="fiscalMacroBankDecisionHeading"><SlidersHorizontal size={21} aria-hidden="true"/><div><strong>Количество предприятий</strong><p>Укажите новую общую численность и регион, в котором изменится количество предприятий. Остальные регионы сохранят свои значения.</p></div></div>
-  <label className="fiscalMacroBankRateLabel">Новое количество предприятий по стране, ед.<input type="number" min={0} step={1} value={enterpriseTarget} disabled={enterpriseBusy} onChange={e=>{setEnterpriseTarget(e.target.value);setEnterpriseError('')}}/></label>
-  <StyledSelect label="Регион корректировки" value={enterpriseRegion} onChange={value=>{setEnterpriseRegion(value);setEnterpriseError('')}} options={[{value:'',label:'Выберите регион'},...enterpriseRegions.map(region=>({value:region.region_code,label:region.name}))]}/>
-  {affectedRegion&&<p className="budgetNotice" role="status">{nextRegional===null?'Укажите отличающееся целое число; в выбранном регионе допустимо от 0 до 10 000 000 предприятий.':affectedRegion.name+': '+quantity(affectedRegion.enterprises,'ед.')+' → '+quantity(nextRegional,'ед.')}</p>}
-  <div className="fiscalMacroBankActions"><button type="button" className="secondary" disabled={enterpriseBusy} onClick={()=>setEnterpriseOpen(false)}>Отмена</button><button type="button" className="primary" disabled={enterpriseBusy||nextRegional===null} onClick={()=>void saveEnterpriseCorrection()}><Save size={18}/>{enterpriseBusy?'Сохраняется…':'Применить корректировку'}</button></div>
+  <div className="fiscalMacroBankDecisionHeading"><SlidersHorizontal size={21} aria-hidden="true"/><div><strong>Количество предприятий</strong><p>Укажите новую общую численность и выберите, как распределить изменение.</p></div></div>
+  <StyledSelect label="Масштаб корректировки" value={enterpriseMode} disabled={enterpriseBusy} onChange={value=>{setEnterpriseMode(value);setEnterpriseError('')}} options={[{value:'all',label:'Вся страна — пропорционально по регионам'},{value:'region',label:'Отдельный регион'}]} wrap/>
+   <label className="fiscalMacroBankRateLabel">Новое количество предприятий по стране, ед.<input type="number" min={0} step={1} value={enterpriseTarget} disabled={enterpriseBusy} onChange={e=>{setEnterpriseTarget(e.target.value);setEnterpriseError('')}}/></label>
+  {enterpriseMode==='region'&&<StyledSelect label="Регион корректировки" disabled={enterpriseBusy} value={enterpriseRegion} onChange={value=>{setEnterpriseRegion(value);setEnterpriseError('')}} options={[{value:'',label:'Выберите регион'},...enterpriseRegions.map(region=>({value:region.region_code,label:region.name}))]}/>}
+  {enterpriseMode==='all'&&<p className="budgetNotice" role="status">{nationalValid&&enterpriseCount!==undefined?quantity(enterpriseCount,'ед.')+' → '+quantity(nationalTarget,'ед.')+' · '+(nationalTarget>enterpriseCount?'+':'−')+quantity(Math.abs(nationalTarget-enterpriseCount),'ед.')+(enterpriseCount>0?' ('+new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2,signDisplay:'always'}).format((nationalTarget-enterpriseCount)/enterpriseCount*100)+' %)':' · Равномерное распределение')+' · Регионов: '+enterpriseRegions.length:'Укажите отличающееся целое число в пределах допустимой численности регионов.'}</p>}
+   {enterpriseMode==='region'&&affectedRegion&&<p className="budgetNotice" role="status">{nextRegional===null?'Укажите отличающееся целое число; в выбранном регионе допустимо от 0 до 10 000 000 предприятий.':affectedRegion.name+': '+quantity(affectedRegion.enterprises,'ед.')+' → '+quantity(nextRegional,'ед.')}</p>}
+  <div className="fiscalMacroBankActions"><button type="button" className="secondary" disabled={enterpriseBusy} onClick={()=>setEnterpriseOpen(false)}>Отмена</button><button type="button" className="primary" disabled={enterpriseBusy||!enterpriseValid} onClick={()=>void saveEnterpriseCorrection()}><Save size={18}/>{enterpriseBusy?'Сохраняется…':'Применить корректировку'}</button></div>
   {enterpriseError&&<p className="error" role="alert">{enterpriseError}</p>}
  </div>}
  {bankOpen&&showBankRateControls&&<div id="fiscal-bank-rate-controls" className="fiscalMacroBankDecision" role="group" aria-label="Решение Председателя Банка России об изменении ключевой ставки">
