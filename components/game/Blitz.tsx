@@ -287,8 +287,8 @@ function BlitzArchivePanel({gameId,userId,open,onClose}:BlitzArchiveProps){
   if(result)setCounts(result);
   await load(0,token);
  },[gameId,filter,load]);
- useEffect(()=>{
-  setListFilter(filter);setRows([]);setOffset(0);setHasMore(false);
+ useEffect(()=>{setRows([]);
+  setOffset(0);setHasMore(false);setListFilter(filter);
   if(!open){setLoading(false);return}
   openFilter.current=filter;
   void refresh();

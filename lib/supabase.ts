@@ -171,7 +171,7 @@ function gameEntryRead(href:string,method:string){
  if(queryAt<0)return false;
  const table=href.slice(restPrefix.length,queryAt);
  if(table!=='teacher_profiles'&&table!=='game_members')return false;
- const query=new URLSearchParams(href.slice(queryAt+1));
+ const query=new URL(href).searchParams;
  if(!query.get('user_id')?.startsWith('eq.'))return false;
  const columns=query.get('select');
  if(table==='teacher_profiles')return columns==='user_id'||columns==='last_game_id';
