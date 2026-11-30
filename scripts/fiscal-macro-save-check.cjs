@@ -39,3 +39,10 @@ assert(!changed('21',Math.round(21.00000953)),'Saving another field must preserv
 assert(changed('22',Math.round(21.00000953)));
 assert(changed('',Math.round(21.00000953)));
 console.log('PASS fiscal save: confirmed update, bounded timeout, no duplicate write, independent refresh');
+
+assert(form.includes("useState('all')")&&form.includes("supabase.rpc('set_fiscal_enterprise_total'")&&form.includes("supabase.rpc('set_fiscal_parameters'"),'National mode default; preserve regional edit');
+assert(form.includes('p_expected_total:enterpriseCount')&&form.includes('p_target:nationalTarget'),'Send expected total and target only');
+assert(form.includes('disabled={enterpriseBusy||!enterpriseValid}')&&form.includes('enterpriseSaving.current'),'Guard national and regional submissions');
+const enterpriseSql=fs.readFileSync('supabase/migrations/20261130165000_fiscal_enterprise_total.sql','utf8');
+assert(enterpriseSql.includes('private.is_game_teacher(p_game_id)')&&enterpriseSql.includes('ORDER BY region_code FOR UPDATE'),'Teacher-only atomic correction');
+assert(enterpriseSql.includes('private.reconcile_budget_driver_once(p_game_id)')&&enterpriseSql.includes('fiscal_change_ledger'),'Keep ledger and one budget reconciliation');

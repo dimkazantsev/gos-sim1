@@ -52,6 +52,12 @@ await page.route('https://*.supabase.co/**',async route=>{const url=route.reques
  if(rpc==='set_achievement_visibility')awardCatalog.find(a=>a.id===p.p_achievement_id).hidden=p.p_hidden;
  if(rpc==='get_fiscal_legal_plans')response={plans:[{id:'budget-scenario',title:'Учебный федеральный бюджет',budget_year:2027,source_note:'Учебные миллионы рублей',revenue:12000,expenditure:15000,balance:-3000,debt_end:3500,financing:500,legal_status:'ready',document_id:'budget-doc',registry_no:'ФБ-2027-1',document_status:'Первое чтение',allocations:[{program_id:'program-1',title:'Научное развитие',ministry:'Министерство образования',amount:7000}]}],programs:[{id:'program-1',title:'Научное развитие',ministry:'Министерство образования',total_budget:7000,vote_id:null}]};
  if(rpc==='list_regional_cases')response=[{id:'regional-case-54',title:'Научный аванс',status:'ready',comic_scene:{region_code:'54'}}];
+ if(rpc==='set_fiscal_enterprise_total'){
+  const total=regions.reduce((sum,r)=>sum+r.enterprises,0);assert.equal(p.p_expected_total,total);
+  const shares=regions.map(r=>({r,base:Math.floor(r.enterprises*p.p_target/total),rem:r.enterprises*p.p_target%total})).sort((a,b)=>b.rem-a.rem||a.r.region_code.localeCompare(b.r.region_code));
+  const extras=p.p_target-shares.reduce((sum,v)=>sum+v.base,0);
+  shares.forEach((v,i)=>{v.r.enterprises=v.base+(i<extras?1:0)});
+ }
  if(rpc==='set_fiscal_parameters'){Object.assign(regions.find(r=>r.region_code===p.p_region),p.p_values);ledger.push({id:1,region_code:p.p_region,note:'Параметры изменены',source_type:'teacher',created_at:new Date().toISOString()})}
  if(rpc==='propose_fiscal_rate'){proposals.push({id:'proposal-1',tax_key:p.p_tax,region_code:p.p_region,new_rate:p.p_rate,status:'pending',document_id:'iteration-doc',author_id:'teacher-demo'});response='proposal-1'}
  if(rpc==='start_regional_case'){regionalEventActive=true;response='regional-case-54'}
@@ -79,7 +85,11 @@ const writesBefore=calls.filter(x=>x.rpc==='set_fiscal_parameters').length;
 await enterpriseCard.getByRole('button',{name:/Изменить количество предприятий/}).click();
 const enterpriseEditor=page.getByRole('group',{name:'Корректировка количества предприятий'});
 await enterpriseEditor.getByLabel('Новое количество предприятий по стране, ед.').fill(String(totalBefore+100));
-assert(await enterpriseEditor.getByRole('button',{name:'Применить корректировку',exact:true}).isDisabled(),'Must explicitly select affected region');
+assert.equal(await enterpriseEditor.getByRole('button',{name:/Регион корректировки/}).count(),0,'National mode does not request a region');
+assert.equal(await enterpriseEditor.getByRole('button',{name:'Применить корректировку',exact:true}).isDisabled(),false,'National mode is available by default');
+await enterpriseEditor.getByRole('button',{name:/Масштаб корректировки/}).click();
+await page.getByRole('option',{name:'Отдельный регион',exact:true}).click();
+assert(await enterpriseEditor.getByRole('button',{name:'Применить корректировку',exact:true}).isDisabled(),'Regional mode must explicitly select affected region');
 await enterpriseEditor.getByRole('button',{name:/Регион корректировки/}).click();
 await page.getByRole('option',{name:'Новосибирская область',exact:true}).click();
 await enterpriseEditor.getByLabel('Новое количество предприятий по стране, ед.').fill(String(totalBefore+0.5));
@@ -90,6 +100,23 @@ await geometry(page);await enterpriseEditor.getByRole('button',{name:'Приме
 await enterpriseCard.getByText(new Intl.NumberFormat('ru-RU').format(totalBefore+100)+' ед.',{exact:true}).waitFor();
 const enterpriseWrites=calls.filter(x=>x.rpc==='set_fiscal_parameters').slice(writesBefore);
 assert.equal(enterpriseWrites.length,1,'One write for the manual enterprise correction');assert.equal(enterpriseWrites[0].p_region,'54');assert.deepEqual(enterpriseWrites[0].p_values,{enterprises:regionBefore+100});
+const nationalBefore=regions.reduce((sum,r)=>sum+r.enterprises,0),nationalTarget=Math.floor(nationalBefore/2),nationalWritesBefore=calls.filter(x=>x.rpc==='set_fiscal_enterprise_total').length;
+await enterpriseCard.getByRole('button',{name:/Изменить количество предприятий/}).click();
+assert.equal(await enterpriseEditor.getByRole('button',{name:/Регион корректировки/}).count(),0,'Reopening defaults to national mode');
+await enterpriseEditor.getByLabel('Новое количество предприятий по стране, ед.').fill(String(nationalTarget+0.5));
+assert(await enterpriseEditor.getByRole('button',{name:'Применить корректировку',exact:true}).isDisabled(),'National mode rejects fractions');
+await enterpriseEditor.getByLabel('Новое количество предприятий по стране, ед.').fill('-1');
+assert(await enterpriseEditor.getByRole('button',{name:'Применить корректировку',exact:true}).isDisabled(),'National mode rejects negatives');
+await enterpriseEditor.getByLabel('Новое количество предприятий по стране, ед.').fill(String(nationalTarget));
+assert.equal(calls.filter(x=>x.rpc==='set_fiscal_enterprise_total').length,nationalWritesBefore,'Preview does not write');
+await geometry(page);await page.screenshot({path:path.join(screens,'budget-enterprise-national-'+width+'.png')});
+await enterpriseEditor.getByRole('button',{name:'Применить корректировку',exact:true}).click();
+await enterpriseCard.getByText(new Intl.NumberFormat('ru-RU').format(nationalTarget)+' ед.',{exact:true}).waitFor();
+const nationalWrites=calls.filter(x=>x.rpc==='set_fiscal_enterprise_total').slice(nationalWritesBefore);
+assert.equal(nationalWrites.length,1,'One national RPC');
+assert.equal(nationalWrites[0].p_expected_total,nationalBefore);assert.equal(nationalWrites[0].p_target,nationalTarget);
+assert.equal(calls.filter(x=>x.rpc==='set_fiscal_parameters').length,writesBefore+1,'No per-region RPC loop');
+console.log('PASS enterprise correction: both modes, one national RPC, '+width+'px');
 
 await page.getByLabel(/Предлагаемая ставка/).fill('2');await page.getByRole('button',{name:'Подготовить налоговую инициативу',exact:true}).click();await page.getByRole('status').filter({hasText:'Инициатива зарегистрирована'}).waitFor();assert.equal(calls.find(x=>x.rpc==='propose_fiscal_rate').p_rate,2);await geometry(page);
 await page.locator('.fiscalMacroEditor>summary').click();const inflationField=page.getByLabel('Инфляция, % в год');assert.equal(await inflationField.inputValue(),'6');assert.equal(await inflationField.getAttribute('step'),'1');await inflationField.fill('6.5');await page.getByRole('button',{name:'Применить решение и пересчитать',exact:true}).click();await page.getByRole('alert').filter({hasText:'Инфляция задаётся целым числом'}).waitFor();assert.equal(calls.filter(x=>x.rpc==='set_fiscal_policy').length,0);await inflationField.fill('6');await page.getByLabel('Ключевая ставка, % годовых').fill('');await page.getByLabel('Основание решения').fill('Решение по учебному макросценарию');await page.getByRole('button',{name:'Применить решение и пересчитать',exact:true}).click();await page.getByRole('alert').filter({hasText:'Заполните параметры числами'}).waitFor();assert.equal(calls.filter(x=>x.rpc==='set_fiscal_policy').length,0,'An empty macro input must never become zero');await page.getByLabel('Ключевая ставка, % годовых').fill('19');await page.getByLabel('Основание решения').fill('Решение по учебному макросценарию');await page.getByRole('button',{name:'Применить решение и пересчитать',exact:true}).click();await page.waitForFunction(()=>document.querySelector('.fiscalMacroPanel')?.textContent?.includes('19'));assert.equal(calls.find(x=>x.rpc==='set_fiscal_policy').p_values.key_rate,19);assert(!Object.prototype.hasOwnProperty.call(calls.find(x=>x.rpc==='set_fiscal_policy').p_values,'inflation'),'Unchanged displayed inflation must not overwrite accrued precision');const activityField=page.locator('.fiscalMacroEditor input[placeholder="Автоматически"]');await activityField.fill('115');await page.getByLabel('Основание решения').fill('Ручное изменение деловой активности для сценария');await page.getByRole('button',{name:'Применить решение и пересчитать',exact:true}).click();await page.waitForFunction(()=>document.querySelector('.fiscalMacroStats')?.textContent?.includes('115'));assert.equal(calls.filter(x=>x.rpc==='set_fiscal_policy').at(-1).p_values.activity_override,115,'Manual teacher activity must be saved');await activityField.fill('');await page.getByLabel('Основание решения').fill('Возврат к автоматической деловой активности');await page.getByRole('button',{name:'Применить решение и пересчитать',exact:true}).click();await page.waitForFunction(()=>!document.querySelector('.fiscalMacroStats')?.textContent?.includes('115'));assert.equal(calls.filter(x=>x.rpc==='set_fiscal_policy').at(-1).p_values.activity_override,null,'Empty manual activity restores automatic mode');await page.getByRole('tab',{name:/Регионы/}).click();const regionalCase=page.locator('[data-budget-regional-event="regional-case-54"]');await regionalCase.filter({hasText:'Научный аванс'}).waitFor();await regionalCase.getByRole('button',{name:'Начать событие',exact:true}).click();await regionalCase.getByRole('button',{name:'Открыть в событиях',exact:true}).waitFor();assert(calls.some(x=>x.rpc==='start_regional_case'&&x.p_case_id==='regional-case-54'));
