@@ -33,7 +33,9 @@ import type {PendingMediaUpload,MediaUploadPhase} from './chatMediaTransport';
 export type RecordingPreview={kind:ChatMediaKind;blob:Blob;url:string;mime:string;fileName:string;channelId:string;duration:number;waveform?:number[]};
 type ReadScope='all'|'core'|'game'|'events'|'documents'|'evaluations'|'crises'|'stages'|'votes'|'members'|'metrics'|'telemetry'|'profiles'|'parties'|'partyDocuments'|'partyRepresentation'|'formal'|'political'|'impact'|'overview'|'channels'|'offices'|'messages'|'pins';
 type ReadTicket={gameId:string;epoch:number;versions:Partial<Record<ReadScope,number>>};
-type IdentityReadResult=readonly [{data:Game|null;error:unknown},{data:Member|null;error:unknown}];
+type IdentityReadResult=readonly [{data:Game|null;error:unknown;status?:number},{data:Member|null;error:unknown}];
+type ReconnectRead='game_stages'|'vote_list_recovery'|'vote_ballots';
+type ReconnectFailure=(table:ReconnectRead|'session_recovery',error?:unknown,status?:number)=>void;
 const BOOTSTRAP_TIMEOUT_MS=20000;
 // A reconciliation may contain several individually bounded requests. Do not
 // mistake a 12s aggregate wall-clock limit for one failed database operation.
@@ -126,6 +128,8 @@ export function useRepublicGame(gameId:string){
  activeViewRef.current=activeView;chatOpenRef.current=chatOpen;
  const realtimeReloadTimer=useRef<ReturnType<typeof setTimeout>|null>(null),realtimeReloadRunning=useRef(false),realtimeReloadQueued=useRef(false),realtimeReloadVersion=useRef(0),lastFullReloadAt=useRef(0);
  const realtimeDirtyTables=useRef(new Set<string>()),presenceInFlight=useRef('');
+ const reconnectVersion=useRef(0);
+ const reconnectRetry=useRef<{epoch:number;after:number;tables:ReconnectRead[];timer:ReturnType<typeof setTimeout>|null}|null>(null);
  const videoLimitTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
  const lastTelegramDispatch=useRef(0);
  const lastCoreSuccessAt=useRef(0),lastFullPresentationAt=useRef(0);
@@ -393,6 +397,7 @@ export function useRepublicGame(gameId:string){
   initialCoreReads.current.clear();
   reusedEntryMemberScope.current='';
   realtimeDirtyTables.current.clear();
+  clearReconnectRetry();
   changedFormalIds.current.clear();changedVoteIds.current.clear();activeBallotSubmissions.current.clear();
   changedPartyIds.current.clear();partyDeltaNeedsFull.current=false;partyDeltaVersion.current=0;
   if(readReceipt.current.timer!==null)clearTimeout(readReceipt.current.timer);
@@ -449,6 +454,24 @@ export function useRepublicGame(gameId:string){
  const sharedMetrics=useMemo(()=>withBudgetIncome(metrics,budgetPulse),[metrics,budgetPulse]);
  const sharedMetricHistory=useMemo(()=>budgetPulse?[...metricHistory.filter(h=>h.metric_key!=='budget'),...budgetPulse.history]:metricHistory,[metricHistory,budgetPulse]);
  async function syncBudget(){await refreshBudgetPulse();}
+ function clearReconnectRetry(){
+  reconnectVersion.current++;
+  if(reconnectRetry.current?.timer!=null)clearTimeout(reconnectRetry.current.timer);
+  reconnectRetry.current=null;
+ }
+ function scheduleReconnectRetry(){
+  const retry=reconnectRetry.current;
+  if(!retry||retry.timer!==null||document.visibilityState!=='visible')return;
+  const after=Math.max(retry.after,backendRecoveryAfter.current);
+  retry.timer=setTimeout(()=>{
+   retry.timer=null;
+   if(reconnectRetry.current!==retry||!alive.current||retry.epoch!==readEpoch.current||
+      document.visibilityState!=='visible')return;
+   if(Date.now()<backendRecoveryAfter.current){scheduleReconnectRetry();return}
+   reconnectRetry.current=null;
+   scheduleRealtimeReload(0,['session_recovery','reconnect_retry',...retry.tables]);
+  },Math.max(0,after-Date.now()));
+ }
  function scheduleRealtimeReload(delay=1000,tables:readonly string[]=['*']){
   // Pending invalidations must take precedence over cached navigation reads.
   if(tables.some(table=>['*','game_members','game_parties','game_profiles','party_documents','party_invitations','party_chair_ballots','formal_documents','formal_document_changes','political_posts','state_metrics'].includes(table)))navigationReads.current.clear();
@@ -465,16 +488,41 @@ export function useRepublicGame(gameId:string){
   if(!alive.current||document.visibilityState==='hidden')return;
   if(realtimeReloadRunning.current){realtimeReloadQueued.current=true;return}
   const tables=new Set(realtimeDirtyTables.current);realtimeDirtyTables.current.clear();
+  const initialReconnect=tables.delete('reconnect_catch_up');
+  const reconnect=tables.delete('reconnect_retry')||initialReconnect;
+  const epoch=readEpoch.current,reconnectGeneration=reconnectVersion.current;
+  const retryTables=new Set<ReconnectRead>();
+  let quotaBlocked=false,waitForBackend=false;
+  const onReconnectFailure:ReconnectFailure|undefined=initialReconnect?(table,error,status)=>{
+   const info=error as {code?:string;message?:string}|undefined;
+   const code=info?.code||'',message=info?.message||'';
+   if(status===402||/^exceed(?:ed)?_[a-z_]+$/i.test(code)||code==='overdue_payment'||/\b402\b/.test(message)){
+    quotaBlocked=true;return;
+   }
+   if(error&&!(status===0||status===408||status===429||(status!==undefined&&status>=500)||
+     ['PGRST000','PGRST001','PGRST002','PGRST003','57014','CLIENT_READ_BUSY','SERVICE_OVERLOADED','RATE_LIMITED'].includes(code)||
+     /timeout|timed out|failed to fetch|network|нет ответа от сервера|не завершился за/i.test(message)))return;
+   if(error)waitForBackend=true;
+   if(table==='session_recovery'){retryTables.add('game_stages');retryTables.add('vote_list_recovery')}
+   else retryTables.add(table);
+  }:undefined;
   const version=++realtimeReloadVersion.current;
   realtimeReloadRunning.current=true;
   lastFullReloadAt.current=Date.now();
-  try{await within(loadRealtimeSections(tables),RECONCILE_TIMEOUT_MS,'Обновление игровых данных')}
+  try{await within(loadRealtimeSections(tables,reconnect,onReconnectFailure),RECONCILE_TIMEOUT_MS,'Обновление игровых данных')}
   catch(error){
-   if(version===realtimeReloadVersion.current){backendRecoveryAfter.current=Date.now()+90000;setError(error)}
+   if(version===realtimeReloadVersion.current){
+    backendRecoveryAfter.current=Date.now()+90000;setError(error);
+    onReconnectFailure?.('session_recovery',error);
+   }
   }
   finally{
    if(version!==realtimeReloadVersion.current)return;
    realtimeReloadRunning.current=false;
+   if(retryTables.size&&!quotaBlocked&&epoch===readEpoch.current&&reconnectGeneration===reconnectVersion.current){
+    reconnectRetry.current={epoch,after:Date.now()+(waitForBackend?90000:3000),tables:[...retryTables],timer:null};
+    scheduleReconnectRetry();
+   }
    if(realtimeReloadQueued.current){realtimeReloadQueued.current=false;scheduleRealtimeReload(1000,[])}
   }
  }
@@ -513,7 +561,7 @@ export function useRepublicGame(gameId:string){
    };
   const visible=()=>{if(document.visibilityState==='visible')recover()};
   window.addEventListener('focus',recover);window.addEventListener('online',recover);document.addEventListener('visibilitychange',visible);
-  return()=>{disposed=true;alive.current=false;readEpoch.current++;subscription.unsubscribe();clearTimeout(authReloadTimer);window.removeEventListener('focus',recover);window.removeEventListener('online',recover);document.removeEventListener('visibilitychange',visible);if(realtimeReloadTimer.current){clearTimeout(realtimeReloadTimer.current);realtimeReloadTimer.current=null}realtimeReloadVersion.current++;realtimeReloadRunning.current=false;realtimeReloadQueued.current=false;};
+  return()=>{disposed=true;alive.current=false;readEpoch.current++;subscription.unsubscribe();clearTimeout(authReloadTimer);clearReconnectRetry();window.removeEventListener('focus',recover);window.removeEventListener('online',recover);document.removeEventListener('visibilitychange',visible);if(realtimeReloadTimer.current){clearTimeout(realtimeReloadTimer.current);realtimeReloadTimer.current=null}realtimeReloadVersion.current++;realtimeReloadRunning.current=false;realtimeReloadQueued.current=false;};
  },[gameId]);
 
  useEffect(()=>{
@@ -566,6 +614,9 @@ export function useRepublicGame(gameId:string){
   const subscriptionEpoch=readEpoch.current;
   const currentConnection=()=>!disposed&&subscriptionEpoch===readEpoch.current&&activeGameRef.current===gameId&&authUser.current===me.user_id;
   let liveConnected=false,everSubscribed=false,lastPollAt=0,lastChatRecoveryAt=Date.now();
+  const recoveryHash=[...me.user_id].reduce((hash,char)=>
+   Math.imul(hash^char.charCodeAt(0),16777619)>>>0,2166136261);
+  const reconnectDelay=500+recoveryHash%9500;
   let dirtyPartyDocuments=false,dirtyChat=false,dirtyPins=false,dirtyOverview=false;
   const dirtyTables=new Set<string>();
   const reconcileTables=new Set<string>();
@@ -641,6 +692,9 @@ export function useRepublicGame(gameId:string){
    }
    if(chatOpenRef.current&&channelRef.current)void markChatRead(channelRef.current);
    if(reconcileTables.size>0||dirtyTables.size>0||dirtyPartyDocuments||dirtyChat||dirtyPins||dirtyOverview)schedule();
+   if(realtimeDirtyTables.current.has('reconnect_catch_up')||realtimeDirtyTables.current.has('reconnect_retry'))
+    scheduleRealtimeReload(reconnectDelay,[]);
+   scheduleReconnectRetry();
   };
   document.addEventListener('visibilitychange',resumePending);
   const channel=supabase.channel('gos-id-live:'+gameId,{config:{private:true}});
@@ -1002,12 +1056,10 @@ export function useRepublicGame(gameId:string){
       notifyGameDataRefresh(gameId,'event_discussion_messages');
       // Offline-created Blitz assignments may have been missed during outage.
       notifyGameDataRefresh(gameId,'blitz_assignments');
-      // Reconcile missed pulses once after the existing socket reconnects.
-      if(['votes','stages','teacher'].includes(activeViewRef.current)){
-       const openVotes=votesRef.current.filter(v=>v.status==='open');
-       for(const vote of openVotes)changedVoteIds.current.add(vote.id);
-       if(openVotes.length)scheduleRealtimeReload(0,['vote_ballots']);
-      }
+      // A short outage can end before disconnected polling runs. The socket
+      // cannot replay missed stage changes or votes created during the outage.
+      clearReconnectRetry();
+      scheduleRealtimeReload(reconnectDelay,['reconnect_catch_up','session_recovery','game_stages','vote_list_recovery']);
      }
     }
     setRealtimeState(liveConnected?'connected':'disconnected');
@@ -1083,8 +1135,6 @@ export function useRepublicGame(gameId:string){
   // Spread identical six-second recovery work across the classroom, instead
   // of making 100 devices hit PostgREST at the same wall-clock instant.
   // Keep the interval itself at six seconds: no additional staleness window.
-  const recoveryHash=[...me.user_id].reduce((hash,char)=>
-   Math.imul(hash^char.charCodeAt(0),16777619)>>>0,2166136261);
   const initialRecoveryDelay=500+recoveryHash%5500;
   let chatRecovery:ReturnType<typeof setInterval>|null=null;
   let startChatRecovery:ReturnType<typeof setTimeout>|null=null;
@@ -1214,7 +1264,7 @@ export function useRepublicGame(gameId:string){
   const scope=gameId+':'+userId+':'+readEpoch.current;
   return coalesceInFlight(identityReads.current,scope,()=>boundedIdentityRead(async signal=>{
    const r=await supabase.rpc('get_my_game_identity',{p_game:gameId}).abortSignal(signal);
-   if(r.error)return [{data:null,error:r.error},{data:null,error:r.error}] as const;
+   if(r.error)return [{data:null,error:r.error,status:r.status},{data:null,error:r.error}] as const;
    const payload=(r.data||{}) as {game?:Game|null;member?:Member|null};
    const member=payload.member&&payload.member.user_id===userId?payload.member:null;
    return [{data:payload.game||null,error:null},{data:member,error:null}] as const;
@@ -1285,7 +1335,7 @@ export function useRepublicGame(gameId:string){
   finally{if(readCurrent(ticket,'all'))setLoading(false)}
  }
 
- async function loadRealtimeSections(tables:Set<string>){
+ async function loadRealtimeSections(tables:Set<string>,reconnect=false,onReconnectFailure?:ReconnectFailure){
   if(tables.has('session_recovery')){
    const uid=authUser.current,epoch=readEpoch.current;
    if(!uid)return;
@@ -1293,7 +1343,11 @@ export function useRepublicGame(gameId:string){
    // isolation without downloading the entire game on each recovery tick.
    const [g,m]=await readIdentity(uid,'Проверка доступа к игре');
    if(!alive.current||epoch!==readEpoch.current||uid!==authUser.current||activeGameRef.current!==gameId)return;
-   if(g.error||m.error)throw g.error||m.error;
+   if(g.error||m.error){
+    const error=g.error||m.error;
+    onReconnectFailure?.('session_recovery',error,g.status);
+    throw error;
+   }
    if(!g.data||!m.data){
     readEpoch.current++;clearGameData();setError('Нет доступа к игре');return;
    }
@@ -1323,34 +1377,51 @@ export function useRepublicGame(gameId:string){
     }));
    }
   const view=activeViewRef.current;
-  if(tables.has('game_stages'))jobs.push(readSafely(['game','stages'],async ticket=>{
+  function acceptsReconnectRead(table:ReconnectRead,ticket:ReadTicket,result:{error:unknown;status?:number}){
+   const current=readCurrent(ticket);
+   if(onReconnectFailure&&(result.error||!current)&&readActive(ticket))
+    onReconnectFailure(table,result.error,result.status);
+   return current;
+  }
+  const loadGameRow=!tables.has('session_recovery');
+  if(tables.has('game_stages'))jobs.push(readSafely(loadGameRow?['game','stages']:['stages'],async ticket=>{
    const [g,st]=await Promise.all([
-    supabase.from('games').select('*').eq('id',gameId).maybeSingle(),
+    loadGameRow?supabase.from('games').select('*').eq('id',gameId).maybeSingle():null,
     supabase.from('game_stages').select('*').eq('game_id',gameId).order('stage_no')
    ]);
-   if(!readCurrent(ticket))return;
-   requireSuccessful([g,st]);
-   if(g.data)setGame(g.data as Game);
+   if(!acceptsReconnectRead('game_stages',ticket,st))return;
+   requireSuccessful(g?[g,st]:[st]);
+   if(g?.data)setGame(g.data as Game);
    setStages((st.data||[]) as Stage[]);
   }));
-  else if(tables.has('stage_game'))jobs.push(readSafely(['game'],async ticket=>{
+  else if(tables.has('stage_game')&&loadGameRow)jobs.push(readSafely(['game'],async ticket=>{
    const g=await supabase.from('games').select('*').eq('id',gameId).maybeSingle();
    if(!readCurrent(ticket))return;
    requireSuccessful([g]);if(g.data)setGame(g.data as Game);
   }));
-  if(tables.has('game_votes')||tables.has('vote_ballots'))jobs.push(readSafely(['votes'],async ticket=>{
-   const retryStale=()=>{if(readActive(ticket))scheduleRealtimeReload(3000,[tables.has('game_votes')?'game_votes':'vote_ballots'])};
-   const vo=tables.has('game_votes')
+  const voteList=tables.has('game_votes')?'game_votes':tables.has('vote_list_recovery')?'vote_list_recovery':null;
+  if(voteList||tables.has('vote_ballots'))jobs.push(readSafely(['votes'],async ticket=>{
+   const retryStale=()=>{if(!reconnect&&readActive(ticket))scheduleRealtimeReload(3000,[voteList||'vote_ballots'])};
+   const previousVotes=votesRef.current;
+   const vo=voteList
     ?await supabase.from('game_votes').select('*').eq('game_id',gameId).order('opened_at',{ascending:false})
-    :{data:votesRef.current,error:null};
-   if(!readCurrent(ticket)){retryStale();return}
+    :{data:previousVotes,error:null,status:undefined};
+   if(!acceptsReconnectRead(voteList?'vote_list_recovery':'vote_ballots',ticket,vo)){retryStale();return}
    requireSuccessful([vo]);
    const rows=(vo.data||[]) as Vote[];setVotes(rows);
    if(!rows.length){setBallots([]);return}
-   const ids=tables.has('game_votes')?rows.map(row=>row.id):[...changedVoteIds.current];
+   if(voteList==='vote_list_recovery'){
+    const previousStatus=lastCoreSuccessAt.current>0?new Map(previousVotes.map(vote=>[vote.id,vote.status])):null;
+    for(const vote of rows)if(vote.status==='open'||previousStatus&&previousStatus.get(vote.id)!==vote.status)
+     changedVoteIds.current.add(vote.id);
+   }
+   const ids=voteList==='game_votes'?rows.map(row=>row.id):[...changedVoteIds.current];
    if(!ids.length)return;
-   const ba=await limitedCoreRead(supabase.from('game_ballots').select(GAME_BALLOT_COLUMNS).in('vote_id',ids));
-   if(!readCurrent(ticket)){retryStale();return}
+   const ba=await limitedCoreRead(supabase.from('game_ballots').select(GAME_BALLOT_COLUMNS).in('vote_id',ids)).catch(error=>{
+    if(readActive(ticket))onReconnectFailure?.('vote_ballots',error);
+    throw error;
+   });
+   if(!acceptsReconnectRead('vote_ballots',ticket,ba)){retryStale();return}
    requireSuccessful([ba]);for(const id of ids)changedVoteIds.current.delete(id);
    setBallots(previous=>[...previous.filter(row=>!ids.includes(row.vote_id)),...(ba.data||[]) as Ballot[]]);
   }));

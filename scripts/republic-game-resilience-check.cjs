@@ -6,14 +6,21 @@ const path=require('node:path');
 const vm=require('node:vm');
 const ts=require('typescript');
 const root=path.resolve(__dirname,'..');
-const code=ts.transpileModule(fs.readFileSync(path.join(root,'components/game/useRepublicGame.ts'),'utf8'),{
- compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
-}).outputText;
+// Compile once while keeping each simulated tab's execution isolated.
+const compiledFixtures=new Map();
+function compileFixture(relativePath){
+ if(!compiledFixtures.has(relativePath))compiledFixtures.set(relativePath,
+  ts.transpileModule(fs.readFileSync(path.join(root,relativePath),'utf8'),{
+   compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
+  }).outputText);
+ return compiledFixtures.get(relativePath);
+}
+const code=compileFixture('components/game/useRepublicGame.ts');
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 function deferred(){let resolve;const promise=new Promise(done=>resolve=done);return{promise,resolve};}
 
 function harness({effects=false,compiledCode=code}={}){
- const slots=[],pendingEffects=[],channels=[],timers=new Map(),listeners=new Map(),counts=new Map(),holds=new Map(),failures=new Set(),failureCodes=new Map();
+ const slots=[],pendingEffects=[],channels=[],timers=new Map(),listeners=new Map(),counts=new Map(),holds=new Map(),failures=new Set(),failureCodes=new Map(),failureStatuses=new Map();
  let roomLeaveHold=null;
  let cursor=0,dirty=false,revision=1,user='teacher-a',memberKind='teacher',gameId='game-a',authCallback,authError=null,clock=0,requests=0,disposed=false,recorders=0,stoppedTracks=0,withBallots=false,assetPaths=false,signed=0,activeSigns=0,peakSigns=0,batchCalls=0;
  let realtimeConnected=false;
@@ -44,7 +51,7 @@ function harness({effects=false,compiledCode=code}={}){
    const query={singleRow:false,eqs:{},ins:{},upsert(){started.set('write:'+table,(started.get('write:'+table)||0)+1);return Promise.resolve({data:null,error:null});},insert(){started.set('write:'+table,(started.get('write:'+table)||0)+1);return Promise.resolve({data:null,error:null});},select(columns='*'){this.columns=columns;return this;},order(){return this;},limit(){return this;},eq(key,value){this.eqs[key]=value;return this;},single(){this.singleRow=true;return this;},maybeSingle(){this.singleRow=true;return this;},in(key,values){this.ins[key]=values;return this;},abortSignal(signal){this.signal=signal;signal.addEventListener('abort',()=>{aborted++},{once:true});return this;},
     async then(resolve,reject){try{
      started.set(table,(started.get(table)||0)+1);
-     queryLog.push({table,columns:this.columns||'*',eqs:{...this.eqs},ins:{...this.ins}});
+     queryLog.push({table,columns:this.columns||'*',eqs:{...this.eqs},ins:{...this.ins},at:virtualNow});
      const wait=holds.get(table+':'+number)?.promise;
      if(wait&&this.signal&&!ignoreAbort)await Promise.race([wait,new Promise((_,fail)=>this.signal.addEventListener('abort',()=>fail(new Error('simulated abort')),{once:true}))]);
      else await wait;
@@ -70,7 +77,7 @@ function harness({effects=false,compiledCode=code}={}){
       const fields=this.columns.split(',').map(field=>field.trim());
       data=data.map(row=>Object.fromEntries(fields.filter(field=>field in row).map(field=>[field,row[field]])));
      }
-     const result=failures.has(table)?{data:null,error:{message:'simulated read outage '+table,code:failureCodes.get(table)}}:{data,error:null};
+     const result=failures.has(table)?{data:null,error:{message:'simulated read outage '+table,code:failureCodes.get(table)},status:failureStatuses.get(table)}:{data,error:null};
      responseBytes+=Buffer.byteLength(JSON.stringify(result));resolve(result);
     }catch(error){reject(error);}}
    };return query;
@@ -233,8 +240,8 @@ function harness({effects=false,compiledCode=code}={}){
   // Missing helpers must not silently turn authenticated entry into an error.
   if(['./boundedIdentityRead','./assetFailureBackoff','./votingBodies','./gdVoteAllowance','@/lib/featureFreeze','@/lib/boundedChatWrite'].includes(name)){
    if(moduleCache.has(name))return moduleCache.get(name);
-   const filename=path.join(root,name.startsWith('@/')?name.slice(2)+'.ts':'components/game/'+name.slice(2)+'.ts');
-   const compiled=ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+   const filename=(name.startsWith('@/')?name.slice(2):'components/game/'+name.slice(2))+'.ts';
+   const compiled=compileFixture(filename);
    const child={exports:{}};
    vm.runInNewContext('(function(require,module,exports){'+compiled+'\n})',{AbortController,Promise,Date:ClockDate,setTimeout:(fn,delay=0)=>{const id=++clock;timers.set(id,{fn,at:virtualNow+delay});return id;},clearTimeout:id=>timers.delete(id)})(requireFor,child,child.exports);
    moduleCache.set(name,child.exports);return child.exports;
@@ -245,8 +252,7 @@ function harness({effects=false,compiledCode=code}={}){
   if(name==='@/lib/localGameSnapshot')return{readLocalGameSnapshot:async()=>null,writeLocalGameSnapshot:async()=>{},deleteLocalGameSnapshot:async()=>{}};
   if(name==='@/lib/userError')return{userError:error=>String(error?.message||error)};
   if(name==='@/lib/resolveStoredAsset'){
-   const raw=fs.readFileSync(path.join(root,'lib/resolveStoredAsset.ts'),'utf8');
-   const compiled=ts.transpileModule(raw,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+   const compiled=compileFixture('lib/resolveStoredAsset.ts');
    const child={exports:{}};
    vm.runInNewContext('(function(require,module,exports){'+compiled+'\n})')(requireFor,child,child.exports);
    return child.exports;
@@ -255,8 +261,7 @@ function harness({effects=false,compiledCode=code}={}){
   if(name==='./useBudgetPulse')return{useBudgetPulse:()=>({budgetPulse:null,budgetPulseError:'',refreshBudgetPulse:async()=>{}}),withBudgetIncome:rows=>rows};
   if(name==='./gameRoster')return{currentGameMembers:(rows,id)=>rows.filter(row=>row.game_id===id),currentGameProfiles:(rows,_,id)=>rows.filter(row=>row.game_id===id)};
   if(name==='./chatChannelSelection'||name==='./chatRealtime'||name==='./chatHistoryPaging'||name==='./coalesceInFlight'||name==='./signDocumentAssetBatch'||name==='./formalDocumentSummary'||name==='./partyProfileSummary'||name==='./voteReadIndex'){
-   const source=fs.readFileSync(path.join(root,'components/game',name.slice(2)+'.ts'),'utf8');
-   const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+   const compiled=compileFixture('components/game/'+name.slice(2)+'.ts');
    const child={exports:{}};
    vm.runInNewContext('(function(require,module,exports){'+compiled+'\n})')(requireFor,child,child.exports);
    return child.exports;
@@ -278,7 +283,9 @@ function harness({effects=false,compiledCode=code}={}){
   render,settle,redirects,
   rpcCount:name=>started.get('rpc:'+name)||0,writeCount:table=>started.get('write:'+table)||0,failRpc:(name,code)=>code===null?rpcFailures.delete(name):rpcFailures.set(name,code),
   enableBallots(){withBallots=true;},readCount:table=>counts.get(table)||0,
-  setRevision:value=>{revision=value;},setUser:value=>{user=value;},setMemberKind:value=>{memberKind=value;},setAssetPaths:value=>{assetPaths=value;},assetStats:()=>({signed,peakSigns,batchCalls}),failTable(table,code){failures.add(table);failureCodes.set(table,code);},setAuthError:value=>{authError=value;},
+  setRevision:value=>{revision=value;},setUser:value=>{user=value;},setMemberKind:value=>{memberKind=value;},setAssetPaths:value=>{assetPaths=value;},assetStats:()=>({signed,peakSigns,batchCalls}),
+  failTable(table,code,status){failures.add(table);failureCodes.set(table,code);failureStatuses.set(table,status);},
+  restoreTable(table){failures.delete(table);failureCodes.delete(table);failureStatuses.delete(table);},setAuthError:value=>{authError=value;},
   hold(table,number=(counts.get(table)||0)+1){const pending=deferred();holds.set(table+':'+number,pending);return pending;},
   emit(table,row,eventType){for(const channel of [...channels])for(const {kind,filter,callback} of channel.handlers){
    if(table==='party_documents'&&kind==='broadcast'&&filter.event==='party_documents_changed'&&channel.topic==='gos-id-live:'+gameId)
@@ -369,7 +376,7 @@ async function main(){
   h.dispose();
  });
  await check('Entry v5 reuses all RLS-scoped projections with old-server fallback',async()=>{
-  const source=fs.readFileSync(path.join(root,'components/game/useRepublicGame.ts'),'utf8');
+  const source=fs.readFileSync(path.join(root,'components/game/useRepublicGame.ts'),'utf8').replace(/\r\n/g,'\n');
   const a=source.indexOf('async function loadCoreSections()'),b=source.indexOf('async function hydrateActiveView(',a);
   assert(a>=0&&b>a);
   assert(source.slice(a,b).includes("supabase.rpc('get_game_entry_v5'"));
@@ -453,6 +460,132 @@ async function main(){
    assert(h.rpcCount('get_my_game_identity')>=2,'Disconnected poll rechecks membership');
    assert(h.readCount('game_stages')>0,'Offline poll requests current stages');
    assert(h.readCount('game_votes')>0,'Offline poll requests current vote status');
+  }finally{h.dispose()}
+ });
+ const recoveredStage={id:'recovered-stage',game_id:'game-a',stage_no:1,title:'Первый этап',status:'open'};
+ const recoveredVote={id:'recovered-vote',game_id:'game-a',stage_no:1,status:'open',opened_at:'2026-10-26T00:00:00Z'};
+ async function captureMissedChanges(h){
+  h.channelStatus('CHANNEL_ERROR');await h.advance(5000);
+  h.fixture('game_stages',[{...recoveredStage,status:'completed'}]);h.fixture('game_votes',[recoveredVote]);
+ }
+ await check('100 short reconnects recover stages and votes without another entry bundle',async()=>{
+  const closedVote={...recoveredVote,id:'old-vote',status:'closed'};
+  const clients=Array.from({length:100},(_,i)=>{
+   const h=harness({effects:true});h.setUser('student-reconnect-'+i);
+   h.fixture('game_stages',[recoveredStage]);h.fixture('game_votes',[closedVote]);return h;
+  });
+  try{
+   const readTimes=await Promise.all(clients.map(async h=>{
+    await h.settle();h.render().setActiveView('stages');await h.settle();
+    h.channelStatus('SUBSCRIBED');await h.advance(1000);
+    assert.equal(h.readCount('game_stages'),0,'Initial and duplicate healthy status do not reload stages');
+    assert.equal(h.render().stages[0]?.status,'open');
+    const before={entry:h.rpcCount('get_game_entry_v5'),identity:h.rpcCount('get_my_game_identity'),
+     games:h.readCount('games'),queries:h.stats().queryLog.length};
+    await captureMissedChanges(h);
+    h.fixture('game_votes',[closedVote,recoveredVote]);
+    h.fixture('game_ballots',[{id:'new-ballot',vote_id:recoveredVote.id}]);
+    h.channelStatus('SUBSCRIBED');h.channelStatus('SUBSCRIBED');await h.advance(12000);
+    assert.equal(h.render().realtimeState,'connected');
+    assert.equal(h.render().stages[0]?.status,'completed');
+    assert(h.render().votes.some(vote=>vote.id===recoveredVote.id));
+    assert(h.render().ballots.some(ballot=>ballot.id==='new-ballot'));
+    assert.equal(h.rpcCount('get_game_entry_v5'),before.entry);
+    assert.equal(h.rpcCount('get_my_game_identity'),before.identity+1);
+    assert.equal(h.readCount('games'),before.games+1,'Reuse the game row from the identity check');
+    const queries=h.stats().queryLog.slice(before.queries);
+    const stages=queries.filter(query=>query.table==='game_stages');
+    assert.equal(stages.length,1);assert.equal(stages[0].eqs.game_id,'game-a');
+    const votes=queries.filter(query=>query.table==='game_votes');
+    assert.equal(votes.length,1);assert.equal(votes[0].eqs.game_id,'game-a');
+    const ballots=queries.filter(query=>query.table==='game_ballots');
+    assert.equal(ballots.length,1);assert.deepEqual([...ballots[0].ins.vote_id],[recoveredVote.id]);
+    return stages[0].at;
+   }));
+   assert(new Set(readTimes.map(time=>Math.floor(time/1000))).size>=5,'Distribute reads across the classroom');
+   console.log('RECONNECT_RECOVERY: 100/100 clients recovered, 100 identity checks, 100 stage reads, 100 vote reads, 100 scoped ballot reads, 0 full entry reloads');
+  }finally{clients.forEach(h=>h.dispose())}
+ });
+ await check('Reconnect pauses in hidden tabs and discards the former scope on sign-out',async()=>{
+  const h=harness({effects:true});
+  try{
+   h.fixture('game_stages',[recoveredStage]);await h.settle();h.visible('hidden');
+   await captureMissedChanges(h);h.channelStatus('SUBSCRIBED');await h.advance(12000);
+   assert.equal(h.readCount('game_stages'),0,'A hidden client does not send catch-up requests');
+   h.visible('visible');await h.advance(12000);
+   assert.equal(h.render().stages[0]?.status,'completed');
+   const reads=h.readCount('game_stages');
+   h.channelStatus('CHANNEL_ERROR');h.channelStatus('SUBSCRIBED');h.auth('SIGNED_OUT',null);
+   await h.advance(12000);
+   assert.equal(h.readCount('game_stages'),reads,'A signed-out scope cannot start deferred catch-up');
+   assert.equal(h.render().me,null);
+  }finally{h.dispose()}
+ });
+ for(const operation of ['identity','game_stages','game_votes']){
+  await check('Short reconnect retries only the transiently failed '+operation,async()=>{
+   const h=harness({effects:true});
+   try{
+    h.fixture('game_stages',[recoveredStage]);await h.settle();await captureMissedChanges(h);
+    if(operation==='identity')h.failRpc('get_my_game_identity','PGRST003');
+    else h.failTable(operation,'PGRST003',503);
+    h.channelStatus('SUBSCRIBED');await h.advance(12000);
+    assert(h.render().error.includes('simulated'),'The initial catch-up reaches the failing request');
+    if(operation==='identity')h.failRpc('get_my_game_identity',null);
+    else h.restoreTable(operation);
+    await h.advance(143000);
+    assert.equal(h.render().stages[0]?.status,'completed');
+    assert(h.render().votes.some(vote=>vote.id===recoveredVote.id));
+    assert.equal(h.rpcCount('get_my_game_identity'),3,'Revalidate membership before retrying');
+    assert.equal(h.readCount('game_stages'),operation==='game_stages'?2:1);
+    assert.equal(h.readCount('game_votes'),operation==='game_votes'?2:1);
+    assert.equal(h.rpcCount('get_game_entry_v5'),1);
+   }finally{h.dispose()}
+  });
+ }
+ await check('An intervening push preserves the newer stage while recovering the missed one',async()=>{
+  const h=harness({effects:true});
+  const second={...recoveredStage,id:'second-stage',stage_no:2,title:'Второй этап',status:'locked'};
+  const oldSnapshot=h.hold('game_stages');
+  try{
+   h.fixture('game_stages',[recoveredStage,second]);await h.settle();await captureMissedChanges(h);
+   h.fixture('game_stages',[{...recoveredStage,status:'completed'},second]);
+   h.channelStatus('SUBSCRIBED');await h.advance(12000);
+   assert.equal(h.readCount('game_stages'),1);
+   h.fixture('game_stages',[{...recoveredStage,status:'completed'},{...second,status:'open'}]);
+   h.emit('game_stages',{...second,status:'open'},'UPDATE');await h.settle();
+   oldSnapshot.resolve();await h.settle();
+   assert.equal(h.render().stages.find(stage=>stage.id===second.id)?.status,'open');
+   await h.advance(20000);
+   assert.equal(h.render().stages.find(stage=>stage.id===recoveredStage.id)?.status,'completed');
+   assert.equal(h.render().stages.find(stage=>stage.id===second.id)?.status,'open');
+   assert.equal(h.readCount('game_stages'),2);
+   assert.equal(h.readCount('game_votes'),1,'A stale stage response does not reread votes');
+  }finally{oldSnapshot.resolve();h.dispose()}
+ });
+ await check('A reconnect stops after one retry and never retries HTTP 402',async()=>{
+  for(const status of [402,503]){
+   const h=harness({effects:true});
+   try{
+    h.fixture('game_stages',[recoveredStage]);await h.settle();await captureMissedChanges(h);
+    h.failTable('game_stages','PGRST003',status);
+    h.channelStatus('SUBSCRIBED');await h.advance(375000);
+    assert.equal(h.readCount('game_stages'),status===402?1:2);
+    assert.equal(h.readCount('game_votes'),1,'Successful vote reconciliation is not replayed');
+   }finally{h.dispose()}
+  }
+ });
+ await check('A cold Dashboard reconnect refreshes the game and only open-vote ballots',async()=>{
+  const h=harness({effects:true});h.setUser('cold-participant');
+  try{
+   await h.settle();await captureMissedChanges(h);h.setRevision(2);
+   const closedVotes=Array.from({length:20},(_,i)=>({...recoveredVote,id:'closed-vote-'+i,status:'closed'}));
+   h.fixture('game_votes',[recoveredVote,...closedVotes]);
+   h.channelStatus('SUBSCRIBED');await h.advance(12000);
+   assert.equal(h.render().game?.current_round,2);
+   assert.equal(h.render().stages[0]?.status,'completed');
+   assert.equal(h.rpcCount('get_game_entry_v5'),0,'Dashboard remains lazy');
+   const ballots=h.stats().queryLog.filter(query=>query.table==='game_ballots');
+   assert.equal(ballots.length,1);assert.deepEqual([...ballots[0].ins.vote_id],[recoveredVote.id]);
   }finally{h.dispose()}
  });
  await check('Periodic identity check revokes obsolete teacher privileges without full bootstrap',async()=>{

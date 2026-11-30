@@ -8,9 +8,17 @@ import {useGameTableSync} from './useGameTableSync';
 import {chatHandles} from './chatHandles';
 import type {ReturnTypeRepublic} from './viewTypes';
 type Discussion={likes:number;dislikes:number;mine:number;views:number;comment_count:number;comments:{id:string;author_id:string;full_name:string;body:string;created_at:string}[]};
+// The server counts one view per member and material. Keep only acknowledgments
+// in this tab so reopening a card does not repeat the same write.
+const RECORDED_VIEW_LIMIT=256;
+const RECORD_VIEW_TIMEOUT_MS=14000;
+const recordedViews=new Set<string>();
+const pendingViews=new Set<string>();
+
 export default function CivicDiscussion({kind,targetId,g,readOnly=false}:{kind:'post'|'document';targetId:string;g:ReturnTypeRepublic;readOnly?:boolean}){
  const [rawData,setData]=useState<Discussion|null>(null),[open,setOpen]=useState(false),[limit,setLimit]=useState(30),[body,setBody]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false),[visible,setVisible]=useState(false);
- const identity=kind+':'+targetId+':'+(g.me?.user_id||'');
+ const gameId=g.game?.id,userId=g.me?.user_id;
+ const identity=[gameId,userId,kind,targetId].join(':');
  const activeIdentity=useRef(identity),dataIdentity=useRef(''),mutating=useRef('');activeIdentity.current=identity;
  const data=dataIdentity.current===identity?rawData:null;
  const mentionMatch=body.match(/(?:^|\\s)@([а-яёa-z0-9_-]*)$/i);
@@ -24,7 +32,7 @@ export default function CivicDiscussion({kind,targetId,g,readOnly=false}:{kind:'
   const label=ambiguous?surname+'_'+userId.replace(/-/g,'').slice(0,8):surname;
   setBody(body.slice(0,body.length-mentionMatch[0].length)+(mentionMatch[0].startsWith(' ')?' ':'')+'@'+label+' ');
  }
- const ref=useRef<HTMLDivElement>(null),seen=useRef(''),recordingView=useRef(''),missingPost=useRef(false);
+ const ref=useRef<HTMLDivElement>(null),missingPost=useRef(false);
  const refreshGame=useRef(g.refresh);refreshGame.current=g.refresh;
  const scope=identity+':'+open+':'+limit;
  const activeScope=useRef(scope),request=useRef(0);activeScope.current=scope;
@@ -45,19 +53,27 @@ export default function CivicDiscussion({kind,targetId,g,readOnly=false}:{kind:'
   }else{dataIdentity.current=identity;setData(r.data as Discussion);setError('')}
  },[kind,targetId,limit,open,scope,identity]);
  const currentLoad=useRef(load);currentLoad.current=load;
- useEffect(()=>{setData(null);setOpen(false);setError('');setBody('');setBusy(false);setLimit(30);dataIdentity.current='';seen.current='';missingPost.current=false;const element=ref.current?.closest('.wallPost,.formalDetail')||ref.current;if(!element)return;const observer=new IntersectionObserver(entries=>setVisible(entries.some(x=>x.isIntersecting)),{threshold:0.01});observer.observe(element);return()=>observer.disconnect()},[kind,targetId,identity]);
+ useEffect(()=>{setData(null);setOpen(false);setError('');setBody('');setBusy(false);setLimit(30);dataIdentity.current='';missingPost.current=false;const element=ref.current?.closest('.wallPost,.formalDetail')||ref.current;if(!element)return;const observer=new IntersectionObserver(entries=>setVisible(entries.some(x=>x.isIntersecting)),{threshold:0.01});observer.observe(element);return()=>observer.disconnect()},[kind,targetId,identity]);
  useEffect(()=>{
-  if(!visible||readOnly)return;
-  let live=true;
+  if(!visible||readOnly||!gameId||!userId||recordedViews.has(identity))return;
   const record=async()=>{
-   if(document.visibilityState!=='visible'||seen.current===identity||recordingView.current===identity)return;
-   recordingView.current=identity;
-   try{const r=await supabase.rpc('record_civic_view',{p_kind:kind,p_target:targetId});if(live&&!r.error)seen.current=identity}
-   finally{if(recordingView.current===identity)recordingView.current=''}
+   if(document.visibilityState!=='visible'||activeIdentity.current!==identity||
+     recordedViews.has(identity)||pendingViews.has(identity))return;
+   pendingViews.add(identity);
+   const request=new AbortController();
+   const deadline=setTimeout(()=>request.abort(),RECORD_VIEW_TIMEOUT_MS);
+   try{
+    const result=await supabase.rpc('record_civic_view',{p_kind:kind,p_target:targetId})
+     .abortSignal(request.signal);
+    if(result.error)return;
+    recordedViews.add(identity);
+    if(recordedViews.size>RECORDED_VIEW_LIMIT)recordedViews.delete(recordedViews.keys().next().value!);
+   }catch{/* A later visit can retry an unacknowledged view. */}
+   finally{clearTimeout(deadline);pendingViews.delete(identity)}
   };
   void record();document.addEventListener('visibilitychange',record);
-  return()=>{live=false;document.removeEventListener('visibilitychange',record)};
- },[visible,readOnly,targetId,kind,identity]);
+  return()=>document.removeEventListener('visibilitychange',record);
+ },[visible,readOnly,gameId,userId,targetId,kind,identity]);
  // Defer post comment/reaction reads until an interaction. Formal-document
  // discussions keep their previous visible counters. The one-time recorded
  // view is still triggered on visibility for both kinds.

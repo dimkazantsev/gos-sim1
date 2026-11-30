@@ -179,14 +179,30 @@ export function BlitzOverlay({gameId,userId,stageKey='',enabled}:{gameId:string;
   {!feedback&&time===0&&!busy&&error&&<button type="button" className="secondary" onClick={()=>{setCard(null);setError('')}}>Закрыть вопрос · Проверить результат в истории</button>}
  </section></div>;
 }
-export function BlitzArchive({gameId,userId,open,onClose}:{gameId:string;userId:string;open:boolean;onClose:()=>void}){
+type BlitzArchiveProps={gameId:string;userId:string;open:boolean;onClose:()=>void};
+type BlitzInboxCounts={pending:number;scheduled:number;answered:number};
+
+export function BlitzArchive(props:BlitzArchiveProps){
+ useEffect(()=>{
+  if(!props.open)return;
+  window.dispatchEvent(new Event('blitz:archive-open'));
+  return()=>{window.dispatchEvent(new Event('blitz:archive-close'))};
+ },[props.open]);
+ // A game/account switch replaces the whole archive, including any open attempt.
+ return <BlitzArchivePanel key={props.gameId+':'+props.userId} {...props}/>;
+}
+
+function BlitzArchivePanel({gameId,userId,open,onClose}:BlitzArchiveProps){
  const [rows,setRows]=useState<Row[]>([]),[filter,setFilter]=useState<'pending'|'answered'>('pending');
+ const [listFilter,setListFilter]=useState<typeof filter|null>(null);
+ const currentList=listFilter===filter;
  const [offset,setOffset]=useState(0),[hasMore,setHasMore]=useState(false),[loading,setLoading]=useState(false),[error,setError]=useState('');
- const [counts,setCounts]=useState({pending:0,scheduled:0,answered:0});
+ const [counts,setCounts]=useState<BlitzInboxCounts>({pending:0,scheduled:0,answered:0});
  const [active,setActive]=useState<Row|null>(null),[activeFeedback,setActiveFeedback]=useState<Row|null>(null);
  const [activeSeconds,setActiveSeconds]=useState(20),[activeError,setActiveError]=useState('');
  const [answerBusy,setAnswerBusy]=useState(false);
  const activeLock=useRef(false);
+ useEffect(()=>()=>{activeLock.current=false},[]);
  const archiveTimeoutFinalized=useRef('');
  async function openSelected(id:string){
   if(active||activeLock.current)return;
@@ -194,12 +210,13 @@ export function BlitzArchive({gameId,userId,open,onClose}:{gameId:string;userId:
   try{
    const requestedAt=blitzClockNow();
    const result=await blitzBoundedRequest(signal=>supabase.rpc('blitz_open_selected',{p_id:id}).abortSignal(signal));
+   if(!activeLock.current)return;
    if(result.error){setActiveError(userError(result.error));void refresh();return;}
    if(!result.data){setActiveError('Вопрос уже закрыт или недоступен.');void refresh();return;}
    const question=withBlitzClock(result.data as Row,requestedAt);
    setActive(question);
    setActiveSeconds(remainingBlitzSeconds(question));
-  }catch(e){setActiveError((userError(e)||'Вопрос не открылся.'))}
+  }catch(e){if(activeLock.current)setActiveError((userError(e)||'Вопрос не открылся.'))}
   finally{activeLock.current=false;}
  }
  async function answerSelected(choice:number){
@@ -207,10 +224,11 @@ export function BlitzArchive({gameId,userId,open,onClose}:{gameId:string;userId:
   activeLock.current=true;setAnswerBusy(true);setActiveError('');
   try{
    const result=await blitzBoundedRequest(signal=>supabase.rpc('blitz_answer',{p_id:active.id,p_choice:choice}).abortSignal(signal));
+   if(!activeLock.current)return;
    if(result.error||!result.data)setActiveError(activeSeconds===0||choice<0?BLITZ_UNCONFIRMED:'Нет подтверждения ответа: '+userError(result.error||new Error('Нет ответа сервера')));
    else{setActiveFeedback({...active,...result.data});window.dispatchEvent(new Event('blitz:updated'));}
-  }catch(e){setActiveError(activeSeconds===0||choice<0?BLITZ_UNCONFIRMED:userError(e))}
-  finally{activeLock.current=false;setAnswerBusy(false);}
+  }catch(e){if(activeLock.current)setActiveError(activeSeconds===0||choice<0?BLITZ_UNCONFIRMED:userError(e))}
+  finally{if(activeLock.current){activeLock.current=false;setAnswerBusy(false)}}
  }
  useEffect(()=>{
   if(!active?.deadline||activeFeedback)return;
@@ -230,12 +248,15 @@ export function BlitzArchive({gameId,userId,open,onClose}:{gameId:string;userId:
   return()=>window.clearTimeout(timer);
  },[active?.id,active?.deadline,!!activeFeedback,answerBusy]);
  useEffect(()=>{if(!activeFeedback)return;const timer=window.setTimeout(()=>{setActive(null);setActiveFeedback(null);void refresh()},4800);return()=>window.clearTimeout(timer)},[activeFeedback]);
- useEffect(()=>{if(!open)return;window.dispatchEvent(new Event('blitz:archive-open'));return()=>{window.dispatchEvent(new Event('blitz:archive-close'))}},[open]);
 
  const request=useRef(0);
+ const openFilter=useRef<typeof filter|null>(null);
+ const countRequest=useRef<Promise<BlitzInboxCounts|null>|null>(null);
  const dialogRef=useDialog(open,onClose);
- const load=useCallback(async(next=0)=>{
-  const token=++request.current;
+ const load=useCallback(async(next=0,refreshToken?:number)=>{
+  if(openFilter.current!==filter)return;
+  const token=refreshToken??++request.current;
+  if(token!==request.current)return;
   setLoading(true);setError('');
   try{
    const r=await blitzBoundedRequest(signal=>
@@ -252,14 +273,27 @@ export function BlitzArchive({gameId,userId,open,onClose}:{gameId:string;userId:
   }finally{if(token===request.current)setLoading(false)}
  },[gameId,userId,filter]);
  const refresh=useCallback(async()=>{
-  try{
-   const r=await blitzBoundedRequest(signal=>
-    supabase.rpc('blitz_inbox_counts',{p_game:gameId}).abortSignal(signal));
-   if(!r.error&&r.data)setCounts(r.data as typeof counts);
-  }catch{/* Counter failure must not prevent loading the history. */}
-  await load(0);
- },[gameId,load]);
- useEffect(()=>{setRows([]);setOffset(0);setHasMore(false);if(open)void refresh();return()=>{request.current++}},[gameId,userId,filter,open,refresh]);
+  if(openFilter.current!==filter)return;
+  const token=++request.current;
+  setLoading(true);setError('');
+  // The counter finalizes expired attempts before we fetch the filtered history.
+  // Both tabs share the in-flight counter for this game and user.
+  const counter=countRequest.current??=blitzBoundedRequest(signal=>supabase.rpc('blitz_inbox_counts',{p_game:gameId}).abortSignal(signal))
+   .then(r=>r.error?null:r.data as BlitzInboxCounts|null)
+   .catch(()=>null)
+   .finally(()=>{countRequest.current=null});
+  const result=await counter;
+  if(token!==request.current)return;
+  if(result)setCounts(result);
+  await load(0,token);
+ },[gameId,filter,load]);
+ useEffect(()=>{
+  setListFilter(filter);setRows([]);setOffset(0);setHasMore(false);
+  if(!open){setLoading(false);return}
+  openFilter.current=filter;
+  void refresh();
+  return()=>{openFilter.current=null;request.current++};
+ },[filter,open,refresh]);
  useEffect(()=>{
   if(!open)return;
   const update=()=>{if(!active)void refresh()};
@@ -273,15 +307,15 @@ export function BlitzArchive({gameId,userId,open,onClose}:{gameId:string;userId:
    <header className="blitzArchiveHeader"><div><small>ПРАВОВЫЕ ЗНАНИЯ</small><h2>Блиц-вопросы</h2><p>Новые вопросы сохраняются, даже когда вы не в игре. При открытии начинается отсчёт 20 секунд.</p></div>
     <button type="button" onClick={onClose} className="blitzArchiveClose" aria-label="Закрыть блиц-вопросы"><X size={19}/></button></header>
    <div className="blitzArchiveTabs" role="tablist" aria-label="Статус блиц-вопросов">
-    <button type="button" role="tab" aria-selected={filter==='pending'} className={filter==='pending'?'active':''} onClick={()=>{if(!active)setFilter('pending')}}>Ответ не дан <span>{counts.pending}{counts.scheduled?' +'+counts.scheduled+' позже':''}</span></button>
-    <button type="button" role="tab" aria-selected={filter==='answered'} className={filter==='answered'?'active':''} onClick={()=>{if(!active)setFilter('answered')}}>Ответ дан <span>{counts.answered}</span></button>
+    <button type="button" role="tab" aria-selected={filter==='pending'} className={filter==='pending'?'active':''} onClick={()=>{if(!active&&!activeLock.current)setFilter('pending')}}>Ответ не дан <span>{counts.pending}{counts.scheduled?' +'+counts.scheduled+' позже':''}</span></button>
+    <button type="button" role="tab" aria-selected={filter==='answered'} className={filter==='answered'?'active':''} onClick={()=>{if(!active&&!activeLock.current)setFilter('answered')}}>Ответ дан <span>{counts.answered}</span></button>
     <button type="button" onClick={()=>void refresh()} disabled={loading} className="blitzArchiveRefresh" aria-label="Обновить историю"><RefreshCw size={17}/></button>
    </div>
-   {error&&<p role="alert">{error}</p>}
+   {currentList&&error&&<p role="alert">{error}</p>}
    {activeError&&<p role="alert">{activeError}</p>}
-   {loading&&<p role="status">Обновление списка…</p>}
-   {!loading&&!error&&!rows.length&&<p className="blitzArchiveEmpty">{filter==='pending'?'Неотвеченных вопросов нет.':'Ответов пока нет.'}</p>}
-   <div className="blitzArchiveList">{rows.map((r,index)=>{
+   {(loading||!currentList)&&<p role="status">Обновление списка…</p>}
+   {currentList&&!loading&&!error&&!rows.length&&<p className="blitzArchiveEmpty">{filter==='pending'?'Неотвеченных вопросов нет.':'Ответов пока нет.'}</p>}
+   <div className="blitzArchiveList">{currentList&&rows.map((r,index)=>{
     const answered=Boolean(r.answered_at),correct=answered&&r.is_correct===true;
     const available=!r.available_at||Date.parse(r.available_at)<=Date.now();
     const choice=r.chosen_index==null||r.chosen_index<0?'Ответ не дан (время истекло)':r.options?.[r.chosen_index]||'Ответ не найден';
@@ -307,6 +341,6 @@ export function BlitzArchive({gameId,userId,open,onClose}:{gameId:string;userId:
      </div>}
     </article>;
    })}</div>
-   {hasMore&&<button type="button" className="secondary blitzArchiveMore" disabled={loading} onClick={()=>void load(offset)}>Загрузить ещё 30</button>}
+   {currentList&&hasMore&&<button type="button" className="secondary blitzArchiveMore" disabled={loading} onClick={()=>void load(offset)}>Загрузить ещё 30</button>}
   </section></div>,document.body);
 }
