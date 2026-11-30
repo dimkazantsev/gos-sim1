@@ -22,7 +22,9 @@ type CaseRow={id:string;game_id:string;case_key:string;title:string;situation:st
 type Assignment={id:string;case_id:string;game_id:string;recipient_id:string;status:string;created_at:string;vote_round?:number;runoff_options?:string[]|null};
 type Decision={id:string;case_id:string;actor_id:string;choice:string;role_snapshot?:string;vote_round?:number};
 type Authority={decision_id:string;case_id:string;actor_id:string;authority_ok:boolean;lawful:boolean;strategy_point:boolean;role_snapshot:string;legal_basis:string;score_share?:number};
-type Outcome={case_id:string;winner:string;trust_delta:number;votes_count:number;assignments_count:number;media_post_id:string|null;requested_trust_delta?:number;resolution_kind?:string;winning_fiscal_effect?:EventFiscalEffect|null;winning_description?:string|null;collective_metric_effects?:Record<string,number>|null};
+type AutoTransferPenalties={choice_trust:number;trust_penalty:number;trust_net_requested:number;trust_net_actual:number;lawfulness_requested:number;lawfulness_actual:number;party_id:string|null;party_name:string|null;party_support_requested:number|null;party_support_actual:number|null};
+type AutomaticResolution={penalties?:AutoTransferPenalties;choice:string;sender_id:string;sender_competent:boolean;stage:number;scope:string;recipients:{user_id:string;name:string;role:string|null}[]};
+type Outcome={auto_resolution?:AutomaticResolution|null;case_id:string;winner:string;trust_delta:number;votes_count:number;assignments_count:number;media_post_id:string|null;requested_trust_delta?:number;resolution_kind?:string;winning_fiscal_effect?:EventFiscalEffect|null;winning_description?:string|null;collective_metric_effects?:Record<string,number>|null};
 type EventCompact={titles:{id:string;title:string}[];positive:number|null;negative:number|null};
 const EVENT_FEED_PAGE_SIZE=10;
 type OptionDraft={label:string;trust:number;description:string;lawful:boolean|null;authorizedRoles:string;legalBasis:string;protectsRoleInterest:boolean};
@@ -96,7 +98,7 @@ export default function EventWorkspace({g,readOnly=false,mode='feed'}:{g:ReturnT
    const [b,c,d,e,f]=await Promise.all([
     supabase.from('event_assignments').select('id,case_id,game_id,recipient_id,status,created_at').eq('game_id',game.id),
     supabase.from('event_decisions').select('id,case_id,actor_id,choice,role_snapshot').eq('game_id',game.id),
-    supabase.from('event_case_outcomes').select('case_id,winner,trust_delta,votes_count,assignments_count,media_post_id,requested_trust_delta,resolution_kind').eq('game_id',game.id),
+    supabase.from('event_case_outcomes').select('case_id,winner,trust_delta,votes_count,assignments_count,media_post_id,requested_trust_delta,resolution_kind,auto_resolution').eq('game_id',game.id),
     supabase.from('event_collaboration_invites').select('id,case_id,inviter_id,recipient_id,status').eq('game_id',game.id),
     supabase.from('event_authority_evidence').select('decision_id,case_id,actor_id,authority_ok,lawful,strategy_point,role_snapshot,legal_basis,score_share').eq('game_id',game.id)
    ]);
@@ -345,11 +347,11 @@ export default function EventWorkspace({g,readOnly=false,mode='feed'}:{g:ReturnT
    {orderedIds.length===0?<div className="journalEmpty">Назначенных ситуаций пока нет.</div>:
    <div className="eventTileGrid" aria-label="Карточки ситуаций">{visibleCases.map(c=>{
     const assigned=assignments.filter(a=>a.case_id===c.id),round=assigned[0]?.vote_round??1,responded=decisions.filter(d=>d.case_id===c.id&&(d.vote_round??1)===round);
-    const closed=outcomes.some(o=>o.case_id===c.id),invited=invitations.some(i=>i.case_id===c.id&&i.recipient_id===me.user_id&&i.status==='pending');
+    const itemOutcome=outcomes.find(o=>o.case_id===c.id),closed=!!itemOutcome,invited=invitations.some(i=>i.case_id===c.id&&i.recipient_id===me.user_id&&i.status==='pending');
     const transferred=invitations.some(i=>i.case_id===c.id&&i.inviter_id===me.user_id&&i.transfer_stage_no!=null);
     const transferMode=c.audience==='single'&&c.comic_scene?.event_rules_version===2;
     const collectiveMode=c.audience!=='single'&&c.comic_scene?.event_rules_version===2;
-    return <EventCaseTile key={c.id} item={c} meta={collectiveMode&&round===2&&!closed?'Второй тур · '+responded.length+'/'+assigned.length:invited?(transferMode?'Передача ситуации':'Приглашение к решению'):transferred?'Ситуация передана · 0,5 балла':closed?'Решено · '+responded.length+' ответов':assigned.length?'Ожидает решения · '+responded.length+'/'+assigned.length:'Можно назначить'} onClick={()=>setExpanded(c.id)}/>;
+    return <EventCaseTile key={c.id} item={c} meta={collectiveMode&&round===2&&!closed?'Второй тур · '+responded.length+'/'+assigned.length:invited?(transferMode?'Передача ситуации':'Приглашение к решению'):transferred?'Ситуация передана · 0,5 балла':closed?(itemOutcome?.auto_resolution?'Решено автоматически':'Решено · '+responded.length+' ответов'):assigned.length?'Ожидает решения · '+responded.length+'/'+assigned.length:'Можно назначить'} onClick={()=>setExpanded(c.id)}/>;
    })}</div>}
    {caseLoading&&<p className="eventFeedLoading" role="status">Загрузка ситуаций…</p>}
    {caseError&&<p className="eventFeedLoading" role="alert">{caseError} <button type="button" onClick={()=>{failedCases.current.clear();setRetryPage(n=>n+1)}}>Повторить</button></p>}
@@ -357,7 +359,7 @@ export default function EventWorkspace({g,readOnly=false,mode='feed'}:{g:ReturnT
   {expanded&&cases.filter(c=>c.id===expanded).map(c=>{
     const assigned=assignments.filter(a=>a.case_id===c.id),round=assigned[0]?.vote_round??1,responded=decisions.filter(d=>d.case_id===c.id&&(d.vote_round??1)===round);
     const my=assigned.find(a=>a.recipient_id===me.user_id);
-    const outcome=outcomes.find(o=>o.case_id===c.id);
+    const outcome=outcomes.find(o=>o.case_id===c.id),automatic=outcome?.auto_resolution;
     const mineAnswer=responded.find(d=>d.actor_id===me.user_id);
     const labels=Array.isArray(c.decision_options)&&c.decision_options.length>=2?c.decision_options:['Принять','Отклонить'];
     const pct=(n:number,d:number)=>d?Math.round(n*100/d):0;
@@ -377,19 +379,33 @@ export default function EventWorkspace({g,readOnly=false,mode='feed'}:{g:ReturnT
       {teacher&&<div className="eventCaseTop"><span>{gameValueLabel(c.category,'Ситуация')}</span><span>{c.seriousness==='serious'?'Серьёзная':'Повседневная'} · {!transferMode&&invites.some(i=>i.status==='accepted')?'Совместно':c.audience==='all'?'Все':c.audience==='group'?'Совместно':'Личная'}</span></div>}
       <h4>{c.title}</h4>{caseRegions[c.id]&&<p className="eventRegionAssignmentNotice"><strong>Регион под контролем партии «{caseRegions[c.id].party}» — {caseRegions[c.id].name}.</strong> {me.kind==='student'?'В регионе, который контролирует ваша партия, возникла следующая ситуация.':'В регионе под контролем указанной партии возникла следующая ситуация.'} По правилам ГОС.ID контролирующая партия управляет региональными органами власти, включая губернатора. {collectiveMode?(c.audience==='all'?'Голосуют все назначенные действующие участники контролирующей партии.':'Голосуют 2–3 назначенных участника контролирующей партии.'):'Решение по этой ситуации принимает назначенный участник контролирующей партии; при необходимости '+(transferMode?'передайте рассмотрение компетентному участнику.':'можно пригласить других участников.')}</p>}{expandedCase&&<><p>{c.situation.replace(/\\n/g,'\n')}</p>
       <div className="eventStoryRecipients">{assigned.map(a=><span key={a.id}>{members.find(m=>m.user_id===a.recipient_id)?.full_name||'Участник'} · {members.find(m=>m.user_id===a.recipient_id)?.role_title||'Без должности'}</span>)}</div>
-      <div className="eventCaseFooter"><span><UsersRound size={15} aria-hidden="true"/>{assigned.length} назначено</span><span><CheckCircle2 size={15} aria-hidden="true"/>{responded.length} ответили · {pct(responded.length,assigned.length)}%</span>
+      <div className="eventCaseFooter"><span><UsersRound size={15} aria-hidden="true"/>{assigned.length} назначено</span><span><CheckCircle2 size={15} aria-hidden="true"/>{automatic?'Решено автоматически':responded.length+' ответили · '+pct(responded.length,assigned.length)+'%'}</span>
       </div>
       {expandedCase&&<EventCollaboration g={g} caseId={c.id} audience={c.audience} collectiveMode={collectiveMode} transferMode={transferMode} invitations={invites} assignedIds={assigned.map(a=>a.recipient_id)} closed={!!outcome} votingStarted={responded.length>0} onChanged={()=>reload(false)} readOnly={readOnly}/>}
       {collectiveMode&&round===2&&!outcome&&<p className="eventInviteExplanation"><strong>Второй тур голосования</strong></p>}
-      <EventChoicePanel allowedKeys={collectiveMode&&round===2?assigned[0]?.runoff_options??[]:undefined} labels={labels} decisions={responded} members={members} profiles={g.profiles} currentChoice={mineAnswer?.choice} canAnswer={!!my&&my.status==='pending'&&me.kind==='student'&&!outcome&&!busyId&&!readOnly&&!pendingInvites} onAnswer={choice=>{if(my)void answer(my,collectiveMode&&round===2?'round2:'+choice:choice)}} revealResults={teacher||!!outcome||!!mineAnswer} showCorrectExplanation={!!mineAnswer&&!!outcome&&me.kind==='student'} correctIndex={collectiveMode?null:bestIndex} bestDescription={bestOption?.description} bestLegalBasis={bestOption?.legal_basis} shuffleSeed={c.id+':'+me.user_id} notice={pendingInvites?(transferMode?'Ожидаем подтверждения передачи ситуации.':'Ожидаем ответа на приглашения.'):undefined}/>
+      {!automatic&&<EventChoicePanel allowedKeys={collectiveMode&&round===2?assigned[0]?.runoff_options??[]:undefined} labels={labels} decisions={responded} members={members} profiles={g.profiles} currentChoice={mineAnswer?.choice} canAnswer={!!my&&my.status==='pending'&&me.kind==='student'&&!outcome&&!busyId&&!readOnly&&!pendingInvites} onAnswer={choice=>{if(my)void answer(my,collectiveMode&&round===2?'round2:'+choice:choice)}} revealResults={teacher||!!outcome||!!mineAnswer} showCorrectExplanation={!!mineAnswer&&!!outcome&&me.kind==='student'} correctIndex={collectiveMode?null:bestIndex} bestDescription={bestOption?.description} bestLegalBasis={bestOption?.legal_basis} shuffleSeed={c.id+':'+me.user_id} notice={pendingInvites?(transferMode?'Ожидаем подтверждения передачи ситуации.':'Ожидаем ответа на приглашения.'):undefined}/>}
 
       {mineAnswer&&!teacher&&<div className="eventOutcomeNote">Ваш голос: {labels[mineAnswer.choice==='accept'?0:mineAnswer.choice==='reject'?1:Math.max(0,Number(mineAnswer.choice.replace('option_',''))-1)]||'Учтён'}</div>}
-      {outcome&&<div className="eventOutcomeNote final"><strong>Итог голосования: {outcome.winner==='tie'?'Большинство участников не поддержало единый вариант — решение не принято':labels[winnerIndex]}</strong>
+      {outcome&&<div className="eventOutcomeNote final"><strong>{automatic?'Автоматическое решение: ':'Итог голосования: '}{outcome.winner==='tie'?'Большинство участников не поддержало единый вариант — решение не принято':labels[winnerIndex]}</strong>
        {(chosenEffect?.description||outcome.winning_description)&&<p>{chosenEffect?.description||outcome.winning_description}</p>}
-       <span>Фактическое изменение доверия: {outcome.trust_delta>0?'+':''}{outcome.trust_delta} п.п. · Голосов: {outcome.votes_count}/{outcome.assignments_count}</span>
+       <span>Фактическое изменение доверия: {outcome.trust_delta>0?'+':''}{outcome.trust_delta} п.п. {automatic?'· Без голосования':'· Голосов: '+outcome.votes_count+'/'+outcome.assignments_count}</span>
        {outcome.requested_trust_delta!==undefined&&outcome.requested_trust_delta!==outcome.trust_delta&&<span>Расчётный эффект: {outcome.requested_trust_delta>0?'+':''}{outcome.requested_trust_delta} п.п. · Достигнута граница показателя.</span>}
        {collectiveMode&&outcome.collective_metric_effects&&Object.entries(outcome.collective_metric_effects).map(([key,value])=><span key={key}>{({economy:'Экономика',elite_support:'Поддержка элит',international_standing:'Международное положение',media_climate:'Медийный климат',security:'Безопасность',social_stability:'Социальная стабильность',social_tension:'Социальная напряжённость'} as Record<string,string>)[key]||key}: {value>0?'+':''}{Number(value).toLocaleString('ru-RU')} п.п. (прямой эффект)</span>)}
        {outcome.winner!=='tie'&&<span>Региональные последствия: {describeEventFiscalEffect(chosenEffect?.fiscal_effect??outcome.winning_fiscal_effect).join('; ')||'прямое изменение экономических параметров для этого варианта не предусмотрено'}. Изменение доверия учитывается отдельно; фактический бюджет рассчитывается по действующей модели.</span>}
+      </div>}
+      {automatic&&(teacher||automatic.sender_id===me.user_id)&&<div className="eventOutcomeNote">
+       <strong>Две ошибочные передачи</strong>
+       <p>Система случайным образом выбрала один из предусмотренных вариантов. За эту ситуацию баллы не начисляются.</p>
+       {automatic.penalties&&<>
+        <strong>Последствия ошибочных передач</strong>
+        <p>Доверие: эффект варианта {automatic.penalties.choice_trust>0?'+':''}{Number(automatic.penalties.choice_trust).toLocaleString('ru-RU')} п.п.; штраф −0,5 п.п. Фактический итог: {Number(automatic.penalties.trust_net_actual).toLocaleString('ru-RU')} п.п.</p>
+        <p>Правовая устойчивость: {Number(automatic.penalties.lawfulness_actual).toLocaleString('ru-RU')} п.п. (штраф −1 п.п.).</p>
+        <p>{automatic.penalties.party_id?'Поддержка партии «'+automatic.penalties.party_name+'»: '+Number(automatic.penalties.party_support_actual).toLocaleString('ru-RU')+' п.п. (штраф −0,5 п.п.).':'У участника нет партии — партийный штраф не применяется.'}</p>
+       </>}
+       <strong>{automatic.sender_competent?'Передавать ситуацию не следовало':'Кому следовало передать ситуацию'}</strong>
+       <p>{automatic.sender_competent?'Назначенный участник сам обладал необходимыми полномочиями. ':''}{automatic.stage} этап · {automatic.scope}.</p>
+       {!automatic.sender_competent&&(automatic.recipients.length?automatic.recipients.map(person=><p key={person.user_id}>{person.name}{person.role?' · '+person.role:''}</p>):<p>На момент автоматического решения действующих компетентных участников не было.</p>)}
+       <p>{automatic.sender_competent?'Необходимо было самостоятельно рассмотреть ситуацию в пределах полномочий.':'Перечисленные участники обладали необходимыми полномочиями по правилам игры на исходном этапе ситуации.'}</p>
       </div>}
       {teacher&&(responded.length>0||(collectiveMode&&round===2))&&!outcome&&<button type="button" disabled={!!busyId||readOnly} className="eventFinalize" onClick={()=>void finalize(c.id,collectiveMode?round:undefined)}>Подвести итог по полученным голосам</button>}
       {teacher&&(authority.some(a=>a.case_id===c.id)||invites.some(i=>i.transfer_stage_no!=null))&&<div className="eventAuthorityTable"><h4>Полномочия и баллы</h4>{transferMode&&invites.filter(i=>i.transfer_stage_no!=null).map(i=><article key={i.id}><b>{g.names[i.inviter_id]||'Участник'}</b><span>Передача: {g.names[i.recipient_id]||'Участник'}</span><strong>Кредит кейса: 0,5 балла</strong></article>)}{authority.filter(a=>a.case_id===c.id).map(a=><article key={a.decision_id}><b>{g.names[a.actor_id]||'Участник'}</b><span>{a.role_snapshot||'Без должности'}</span><strong>{transferMode?'Кредит кейса: '+(a.score_share===undefined?'—':Number(a.score_share).toLocaleString('ru-RU')):a.authority_ok&&a.lawful?'Правовой критерий: 1 балл':'Правовой критерий: 0 баллов'}</strong><small>{a.legal_basis}</small>{a.strategy_point&&<span>Защита интересов своей роли: учитывается в стратегии</span>}</article>)}</div>}

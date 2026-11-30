@@ -75,7 +75,20 @@ function harness({effects=false,compiledCode=code}={}){
     }catch(error){reject(error);}}
    };return query;
   },
-  rpc:async(name,args)=>{
+  rpc(name,args){
+   // Match the real PostgREST lazy thenable, including AbortSignal support.
+   let promise,signal;
+   const run=()=>promise??=(async()=>{
+    if(signal?.aborted&&!ignoreAbort)throw new Error('simulated abort');
+    const read=supabase.rpcImpl(name,args);
+    if(!signal||ignoreAbort)return read;
+    let onAbort;
+    try{return await Promise.race([read,new Promise((_,fail)=>{onAbort=()=>fail(new Error('simulated abort'));signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort();})]);}
+    finally{if(onAbort)signal.removeEventListener('abort',onAbort);}
+   })();
+   return{abortSignal(value){signal=value;signal.addEventListener('abort',()=>{aborted++},{once:true});return this;},then(resolve,reject){return run().then(resolve,reject);}};
+  },
+  rpcImpl:async(name,args)=>{
    requests++;
    started.set('rpc:'+name,(started.get('rpc:'+name)||0)+1);
    if(rpcFailures.has(name))return{data:null,error:{code:rpcFailures.get(name),message:'simulated RPC failure '+name}};
@@ -214,7 +227,18 @@ function harness({effects=false,compiledCode=code}={}){
  const win={addEventListener:(key,fn)=>listeners.set(key,fn),removeEventListener:(key,fn)=>{if(listeners.get(key)===fn)listeners.delete(key);},localStorage:{getItem:()=>null,setItem:()=>{}}};
  const doc={visibilityState:'visible',addEventListener:(name,fn)=>{const values=docListeners.get(name)||new Set();values.add(fn);docListeners.set(name,values);},removeEventListener:(name,fn)=>docListeners.get(name)?.delete(fn)};
  const module={exports:{}};
+ const moduleCache=new Map();
  function requireFor(name){
+  // Execute real pure helpers in the same virtual-clock environment as the hook.
+  // Missing helpers must not silently turn authenticated entry into an error.
+  if(['./boundedIdentityRead','./assetFailureBackoff','./votingBodies','./gdVoteAllowance','@/lib/featureFreeze','@/lib/boundedChatWrite'].includes(name)){
+   if(moduleCache.has(name))return moduleCache.get(name);
+   const filename=path.join(root,name.startsWith('@/')?name.slice(2)+'.ts':'components/game/'+name.slice(2)+'.ts');
+   const compiled=ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+   const child={exports:{}};
+   vm.runInNewContext('(function(require,module,exports){'+compiled+'\n})',{AbortController,Promise,Date:ClockDate,setTimeout:(fn,delay=0)=>{const id=++clock;timers.set(id,{fn,at:virtualNow+delay});return id;},clearTimeout:id=>timers.delete(id)})(requireFor,child,child.exports);
+   moduleCache.set(name,child.exports);return child.exports;
+  }
   if(name==='react')return react;
   if(name==='next/navigation')return{useRouter:()=>({replace:target=>redirects.push(target)})};
   if(name==='@/lib/supabase')return{supabase};
@@ -290,8 +314,15 @@ function harness({effects=false,compiledCode=code}={}){
 async function main(){
  const failures=[];
  async function check(name,fn){try{await fn();console.log('PASS '+name);}catch(error){failures.push(name);console.error('FAIL '+name+': '+error.message);}}
- await check('Newer full refresh survives a late response from the same game',async()=>{
-  const h=harness(),old=h.hold('games');const first=h.render().refresh();await tick();h.setRevision(2);await h.render().refresh();assert.equal(h.render().game.current_round,2);old.resolve();await first;assert.equal(h.render().game.current_round,2);h.dispose();
+ await check('Concurrent identity reads coalesce; a subsequent refresh is authoritative',async()=>{
+  const h=harness(),old=h.hold('games');try{
+   const first=h.render().refresh();await tick();h.setRevision(2);const second=h.render().refresh();await tick();
+   assert.equal(h.rpcCount('get_my_game_identity'),1,'Concurrent refresh must share only the pending identity read');
+   old.resolve();await Promise.all([first,second]);
+   // The subsequent core projection may already contain revision 2; the identity RPC was coalesced.
+   assert.equal(h.render().game.current_round,2);assert.equal(h.rpcCount('get_my_game_identity'),1);
+   h.setRevision(3);await h.render().refresh();assert.equal(h.render().game.current_round,3);assert.equal(h.rpcCount('get_my_game_identity'),2);
+  }finally{old.resolve();h.dispose();}
  });
  await check('Realtime waits for previous room removal before constructing a replacement',async()=>{
   const h=harness({effects:true});
@@ -881,7 +912,7 @@ async function main(){
   const h=harness({effects:true});await h.settle();h.auth('SIGNED_IN','teacher-a');h.auth('TOKEN_REFRESHED','teacher-a');assert.equal(h.render().me.user_id,'teacher-a');assert.equal(h.render().game.current_round,1);assert.equal(h.render().teacher,true);h.dispose();
  });
  await check('A latest background refresh also completes initial loading',async()=>{
-  const h=harness({effects:true}),old=h.hold('games');h.render();await tick();h.setRevision(2);await h.render().refresh();assert.equal(h.render().loading,false);old.resolve();await h.settle();assert.equal(h.render().loading,false);assert.equal(h.render().game.current_round,2);h.dispose();
+  const h=harness({effects:true}),old=h.hold('games');try{h.render();await tick();h.setRevision(2);const latest=h.render().refresh();await tick();assert.equal(h.rpcCount('get_my_game_identity'),1,'Initial and manual identity checks coalesce');old.resolve();await latest;await h.settle();assert.equal(h.render().loading,false);assert.equal(h.render().game.current_round,2);}finally{old.resolve();h.dispose();}
  });
  await check('Unmounted reads cannot publish state',async()=>{
   const h=harness({effects:true});await h.settle();const old=h.hold('games');h.setRevision(2);const refresh=h.render().refresh();await tick();h.dispose();old.resolve();await refresh;assert.equal(h.render().game.current_round,1);

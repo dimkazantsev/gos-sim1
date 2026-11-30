@@ -76,7 +76,7 @@ function harness(component){
   if(name==='@/lib/supabase')return{supabase};
   if(name==='@/lib/userError')return{userError:error=>String(error?.message||error)};
   if(name==='./useGameTableSync')return{useGameTableSync(id,tables,load,scope){const latest=react.useRef(load);latest.current=load;latestTableLoad=()=>latest.current();react.useEffect(()=>{if(id)void latest.current();},[id,scope,tables.join('|')]);}};
-  if(name==='./useSavedGameState')return{useSavedGameState:(id,user,section,initial)=>react.useState(initial),savedChoice:()=>()=>true,savedString:()=>true,savedBoolean:()=>true};
+  if(name==='./useSavedGameState')return{useSavedGameState:(id,user,section,initial)=>[...react.useState(initial),!!id&&!!user,false],savedChoice:()=>()=>true,savedString:()=>true,savedBoolean:()=>true};
   if(name==='./formalInstitutions')return{FORMAL_SUBJECTS:[subject],FORMAL_TYPES:types,inferFormal:()=>({subject,type:types[0]}),formalSignature:()=>null,ownerLabel:x=>x,formalDocumentTypeLabel:key=>types.find(t=>t.key===key)?.label||'Документ',formalDocumentTitle:title=>title,formalSubjectDisplayLabel:(key,label)=>label||key};
   if(name==='./contextualOffices')return{actingOfficeOptions:()=>[{value:'legacy',id:null,role:'Депутат Государственной Думы',userId:null,label:'Депутат Государственной Думы'}]};
   if(name==='./proceduralVoting')return proceduralVoting;
@@ -305,7 +305,7 @@ async function main(){
   const unmounted=harness('DocumentsView');await unmounted.settle();unmounted.createEditor();unmounted.byLabel('Загрузить документ для распознавания').props.onChange({target:{files:[new File(['a'],'source.txt')]}});await unmounted.settle();unmounted.dispose();unmounted.resolveFetch(0,{text:'Unmounted document text'});await tick();assert.equal(nodes(unmounted.render(),node=>node.props?.['aria-label']==='Текст документа')[0].props.value,'');
  });
  await check('A late bill dossier response cannot replace the newly selected document',async()=>{
-  const h=harness('DocumentsView');h.g.formalDocuments=[formalDocument('doc-a'),formalDocument('doc-b')];h.setProps({focusId:'doc-a'});const old=h.hold('bill_submission_profiles');await h.settle();h.setProps({focusId:'doc-b'});await h.settle();h.openDossier();h.render();assert.equal(h.all('textarea',h.byClass('billProfileForm'))[0].props.value,'Saved profile doc-b revision 1');old.resolve();await h.settle();assert.equal(h.all('textarea',h.byClass('billProfileForm'))[0].props.value,'Saved profile doc-b revision 1');h.dispose();
+  const h=harness('DocumentsView');h.g.formalDocuments=[formalDocument('doc-a'),formalDocument('doc-b')];h.setProps({focusId:'doc-a'});const old=h.hold('bill_submission_profiles');await h.settle();assert.equal(h.readCount('bill_submission_profiles'),1,'The old document request must actually be in flight');h.setProps({focusId:'doc-b'});await h.settle();h.openDossier();h.render();assert.equal(h.all('textarea',h.byClass('billProfileForm'))[0].props.value,'Saved profile doc-b revision 1');old.resolve();await h.settle();assert.equal(h.all('textarea',h.byClass('billProfileForm'))[0].props.value,'Saved profile doc-b revision 1');h.dispose();
  });
  await check('Bill profile and committee edits survive background refresh and hydrate after save',async()=>{
   const h=harness('DocumentsView');h.g.formalDocuments=[formalDocument('doc-a')];h.setProps({focusId:'doc-a'});await h.settle();h.openDossier();h.render();

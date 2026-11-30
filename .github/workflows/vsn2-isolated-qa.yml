@@ -1,0 +1,45 @@
+name: 'ГОС.ID · ВСН 2.0: изолированные 100 подключений и адаптивность'
+on:
+  pull_request:
+    paths:
+      - 'scripts/vsn2-*-check.cjs'
+      - 'components/game/Vsn2ReviewPanel.tsx'
+      - 'supabase/migrations/*vsn2*'
+      - '.github/workflows/vsn2-isolated-qa.yml'
+permissions:
+  contents: read
+concurrency:
+  group: vsn2-qa-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  scoped-qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Start isolated PostgreSQL 17
+        run: |
+          docker run --rm -d --name vsn2-fixture -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=qa-only -e POSTGRES_DB=vsn2_fixture postgres:17 -c max_connections=160
+          for attempt in $(seq 1 60); do
+            if docker exec vsn2-fixture pg_isready -U postgres -d vsn2_fixture; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: 100 local connections to actual VSN2 SQL helpers
+        env:
+          GOS_VSN2_QA: LOCAL-100
+          PGHOST: 127.0.0.1
+          PGUSER: postgres
+          PGPASSWORD: qa-only
+          PGDATABASE: vsn2_fixture
+        run: node scripts/vsn2-postgres-100-check.cjs
+      - name: Real VSN2 component with fictional HTTP fixture
+        run: node scripts/vsn2-responsive-check.cjs
+      - name: Remove isolated database
+        if: always()
+        run: docker rm -f vsn2-fixture || true

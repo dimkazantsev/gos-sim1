@@ -14,7 +14,17 @@ const pageSQL=file('supabase/migrations/20261012215000_budget_registry_page_10.s
 assert(pageSQL.includes('v_limit integer := least(greatest(coalesce(p_limit,10),1),10)'),'Server limits every response to ten records');
 assert(pageSQL.includes('public.get_budget_change_registry(p_game_id)'),'Existing game-member permissions remain enforced');
 assert(registry.includes("u.searchParams.set('entry',entry.entry_key)"),'Entry links must be deep links');
-assert(nav.includes('sharedLinkHandled')&&nav.includes('navigator.clipboard.writeText'),'Shared deep links must resolve after login');
+assert(nav.includes('initial:initialGameScreen')&&nav.includes('enabled:navigationHydrated&&!!me?.user_id')&&nav.includes('navigator.clipboard.writeText'),'Shared deep links resolve only after member hydration');
+const ts=require('typescript'),vm=require('node:vm');
+const source=nav.match(/function initialGameScreen\([\s\S]*?\n}\nfunction gameScreenUrl\([\s\S]*?\n}/);
+assert(source,'Actual deep-link parser and URL writer exist');
+const js=ts.transpileModule(source[0],{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+const context={URL,URLSearchParams,SCREEN_VIEWS:['dashboard','stages','parties','votes','documents','grades','actions','profile','events','teacher','budget'],window:{location:{search:'?section=budget&entry=tax%3Aexample',href:'https://qa.example/game/demo?section=budget&entry=tax%3Aexample'}}};
+const funcs=vm.runInNewContext(js+'\n({initialGameScreen,gameScreenUrl})',context);
+const screen=funcs.initialGameScreen({view:'dashboard',stageNo:0,documentId:''});
+assert.equal(screen.view,'budget');
+assert.equal(new URL(funcs.gameScreenUrl(screen),'https://qa.example').searchParams.get('entry'),'tax:example','Native navigation preserves the budget registry target');
+context.window.location.search='?section=teacher';assert.equal(funcs.initialGameScreen({view:'dashboard',stageNo:0,documentId:''}).view,'dashboard','Direct URL never grants teacher access');
 assert(sql.includes('private.is_game_teacher(p_game_id)'),'Server must enforce teacher privilege');
 assert(sql.includes('budget_registry_hidden')&&!sql.includes('delete from public.'),'Hiding must not delete financial state');
 console.log('PASS budget change register and safe sharing contracts');

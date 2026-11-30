@@ -36,7 +36,8 @@ const markup=[
 ].join('');
 
 // The stage debrief is a separate two-column form; check its actual stylesheet.
-assert(component.includes('Этот текст вы отправляете системе ИИ'), 'Explain that the debrief goes to the AI system');
+assert(component.includes('Этот текст вы отправляете для проверки итогового анализа этапа'), 'Explain substantive review without claiming external AI');
+assert(!component.includes('Этот текст вы отправляете системе ИИ'), 'Do not misrepresent the review as AI scoring');
 assert(component.includes('В чате «Вне игры»'), 'Explain the out-of-game discussion');
 assert(component.includes('Преподаватель может учесть содержательное обсуждение'), 'Keep teacher grading discretionary');
 const debriefCss=fs.readFileSync('app/2026-profile-grade-layout.css','utf8');
@@ -49,7 +50,7 @@ const debriefMarkup=[
  '<!doctype html><html lang="ru"><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}body{font:14px Arial,sans-serif;margin:0;background:#eef3fb}',css,debriefCss,'</style><body>',
  '<main class="gradesPage" style="width:100%;max-width:1350px;margin:auto;padding:12px"><section class="gradesDebrief gradesDebriefRefined"><header class="gradesDebriefHeading"><div><small>КРИТЕРИЙ 3 · ИТОГОВЫЙ РАЗБОР</small><h2>Анализ этапа</h2></div></header>',
  '<div class="gradesDebriefFields"><div class="gradesDebriefContext"><div class="styledSelect"><span class="styledSelectLabel">Этап для итогового разбора</span><button type="button" class="styledSelectTrigger">1. Создание партий</button></div>',
- '<div class="gradesDebriefPrompt"><b>Кому предназначен разбор</b><p>Этот текст вы отправляете системе ИИ для предварительного анализа этапа. Укажите причины и цели действий, интересы сторон, применённые правила, результаты и политические последствия.</p>',
+ '<div class="gradesDebriefPrompt"><b>Кому предназначен разбор</b><p>Этот текст вы отправляете для проверки итогового анализа этапа. Укажите причины и цели действий, интересы сторон, применённые правила, результаты и политические последствия.</p>',
  '<p>В чате «Вне игры» можно подробнее обсуждать закономерности, аргументы и альтернативные решения. Преподаватель может учесть содержательное обсуждение и повысить итоговую оценку.</p>',
  '<small>До утверждения итоговой оценки преподавателем разбор можно обновлять.</small></div></div>',
  '<label class="gradesDebriefEditor"><span>Ваш итоговый разбор</span><textarea placeholder="Изложите содержательный анализ выбранного этапа…"></textarea></label></div>',
@@ -132,7 +133,7 @@ const teacherFixture=[
     assert(form.textarea.top>form.prompt.bottom,'Debrief fields must stack on mobile at '+width);
    }
    await page.close();
-   console.log('PASS debrief form and AI/out-of-game guidance at '+width+'px');
+   console.log('PASS debrief form and substantive review/out-of-game guidance at '+width+'px');
   }
  
   for(const [width,height] of [[320,640],[360,740],[390,844],[600,740],[768,1024],[820,1180],[1024,768],[1440,900],[1680,1050]]){

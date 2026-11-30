@@ -4,7 +4,17 @@ const src=fs.readFileSync('components/game/EventWorkspace.tsx','utf8');
 const sql=fs.readFileSync('supabase/migrations/20261102024000_event_feed_compact_summary.sql','utf8');
 assert.match(src,/const EVENT_FEED_PAGE_SIZE=10;/);
 assert.match(src,/orderedIds\.slice\(0,visibleLimit\)/);
-assert.match(src,/\.filter\(id=>!loadedMap\.has\(id\).*?\.slice\(0,EVENT_FEED_PAGE_SIZE\)/);
+// Resolved student cases are intentionally fetched once more for final details.
+const missingLine=src.match(/const missing=requestedIds\.filter\(([^\n]+)\)\.slice\(0,EVENT_FEED_PAGE_SIZE\);/);
+assert.ok(missingLine,'Page limit must apply after filtering');
+assert.match(missingLine[1],/!loadedMap\.has\(id\)/);
+assert.match(missingLine[1],/!teacher&&resolved\.has\(id\)&&!finalDetails\.current\.has\(id\)/);
+assert.match(missingLine[1],/!inflightCases\.current\.has\(id\)&&!failedCases\.current\.has\(id\)/);
+// Exercise the actual filter expression with synthetic cache states.
+const filter=(requestedIds,loadedMap,teacher,resolved,finalDetails,inflightCases,failedCases)=>Function('requestedIds','loadedMap','teacher','resolved','finalDetails','inflightCases','failedCases','EVENT_FEED_PAGE_SIZE','return requestedIds.filter('+missingLine[1]+').slice(0,EVENT_FEED_PAGE_SIZE)')(requestedIds,loadedMap,teacher,resolved,{current:finalDetails},{current:inflightCases},{current:failedCases},10);
+const ids=Array.from({length:30},(_,i)=>String(i)),loaded=new Map([['0',{}],['1',{}],['2',{}]]),resolved=new Set(['0','1']),finalized=new Set(['1']),inflight=new Set(['3']),failed=new Set(['4']);
+assert.deepEqual(filter(ids,loaded,false,resolved,finalized,inflight,failed),['0','5','6','7','8','9','10','11','12','13']);
+assert.deepEqual(filter(ids,loaded,true,resolved,finalized,inflight,failed),['5','6','7','8','9','10','11','12','13','14']);
 assert.match(src,/p_case_ids:missing/);
 assert.doesNotMatch(src,/p_case_ids:caseIds/);
 assert.match(src,/setVisibleLimit\(n=>n\+EVENT_FEED_PAGE_SIZE\)/);
