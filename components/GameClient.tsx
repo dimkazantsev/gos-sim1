@@ -38,9 +38,10 @@ import {useIntroProgress} from './game/introProgress';
 
 import {AchievementCelebration} from './game/Achievements';
 import {BlitzOverlay} from './game/Blitz';
+import {fetchBlitzInboxCounts,invalidateBlitzInboxCounts} from './game/blitzRequest';
 
 import {useSectionUpdates} from './game/useSectionUpdates';
-import {EVENT_PENDING_COUNT_EVENT,notifyGameDataRefresh,useGameTableSync} from './game/useGameTableSync';
+import {EVENT_PENDING_COUNT_EVENT,GAME_DATA_REFRESH_EVENT,notifyGameDataRefresh,useGameTableSync} from './game/useGameTableSync';
 import {supabase} from '@/lib/supabase';
 import MobileDock from './game/MobileDock';
 import GameHeader,{TeacherNavigationProvider} from './game/GameHeader';
@@ -646,14 +647,22 @@ export default function GameClient({gameId,initialMobileMenuOpen=false}:{gameId:
  useGameTableSync(!previewMode&&g.coreLoaded&&me?.kind==='student'?game?.id:undefined,['blitz_assignments'],async()=>{
   if(!game||!me||previewMode||me.kind!=='student')return;
   const requestedScope=counterScope;
-  const result=await supabase.rpc('blitz_inbox_counts',{p_game:game.id});
-  if(counterScopeRef.current===requestedScope&&!result.error)setPendingBlitz(Number(result.data?.pending||0));
+  const result=await fetchBlitzInboxCounts(game.id,me.user_id);
+  if(counterScopeRef.current===requestedScope&&result)setPendingBlitz(Number(result.pending||0));
  },counterScope,undefined,750,60000,firstBlitzBadgeDelay);
  useEffect(()=>{
   if(!game||!me||previewMode||me.kind!=='student')return;
   const changed=()=>notifyGameDataRefresh(game.id,'blitz_assignments');
+  const invalidate=(event:Event)=>{
+   const detail=(event as CustomEvent<{gameId:string;table?:string}>).detail;
+   if(detail?.gameId===game.id&&detail.table==='blitz_assignments')invalidateBlitzInboxCounts(game.id,me.user_id);
+  };
   window.addEventListener('blitz:updated',changed);
-  return()=>window.removeEventListener('blitz:updated',changed);
+  window.addEventListener(GAME_DATA_REFRESH_EVENT,invalidate);
+  return()=>{
+   window.removeEventListener('blitz:updated',changed);
+   window.removeEventListener(GAME_DATA_REFRESH_EVENT,invalidate);
+  };
  },[game?.id,me?.user_id,previewMode,me?.kind]);
 
  const browserNavigation=useBrowserSectionHistory<ScreenLocation>({

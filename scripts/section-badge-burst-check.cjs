@@ -5,24 +5,35 @@ const parsed=ts.createSourceFile(name,source,ts.ScriptTarget.Latest,true,ts.Scri
 assert.equal(parsed.parseDiagnostics.length,0,'Hook source must parse');
 const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 let now=1_000_000;
-function session(n,view='chat'){
- const timers=[],events=new Map(),docs=new Map(),calls=[],cleanups=[];
- let state={},marked=false,lateVote=false,quota=false,pollTicks=0;
+function session(n,view='chat',initiallyVisible=true){
+ const timers=[],events=new Map(),docs=new Map(),calls=[],effects=[],refs=[],readVotes=new Set();
+ let state={},lateVote=false,quota=false,pollTicks=0,refIndex=0,effectIndex=0;
+ let gameId='game-a',userId='student-'+n,readOnly=false,markResponse=null,nextReadResponse=null;
  const registered=(map,key,fn)=>{const list=map.get(key)||[];list.push(fn);map.set(key,list)};
  const removed=(map,key,fn)=>map.set(key,(map.get(key)||[]).filter(x=>x!==fn));
  const window={addEventListener:(k,f)=>registered(events,k,f),removeEventListener:(k,f)=>removed(events,k,f)};
- const document={visibilityState:'visible',addEventListener:(k,f)=>registered(docs,k,f),removeEventListener:(k,f)=>removed(docs,k,f)};
+ const document={visibilityState:initiallyVisible?'visible':'hidden',addEventListener:(k,f)=>registered(docs,k,f),removeEventListener:(k,f)=>removed(docs,k,f)};
  const schedule=(f,delay,period=0)=>{const t={f,due:now+delay,period,cancelled:false};timers.push(t);return t};
  const supabase={rpc:async function(method,args){
   calls.push({at:now,method,args});
   if(quota&&method==='get_section_updates')return{status:402,error:{code:'quota'}};
-  if(method==='mark_section_read'){marked=true;return{status:200,error:null}}
-  return{status:200,data:{documents:0,votes:lateVote?4:marked?0:4,events:0},error:null}
+  if(method==='mark_section_read'){
+   const result=markResponse?await markResponse():{status:200,error:null};
+   if(!result.error&&args.p_section==='votes')readVotes.add(args.p_game_id);
+   return result;
+  }
+  if(nextReadResponse){const respond=nextReadResponse;nextReadResponse=null;return respond()}
+  return{status:200,data:{documents:0,votes:lateVote?4:readVotes.has(args.p_game_id)?0:4,events:0},error:null}
  }};
  const react={
-  useState:v=>{state=v;return[v,updater=>{state=typeof updater==='function'?updater(state):updater}]},
-  useRef:v=>({current:v}),
-  useEffect:f=>{const cleanup=f();if(typeof cleanup==='function')cleanups.push(cleanup)}
+  useState:()=>[state,updater=>{state=typeof updater==='function'?updater(state):updater}],
+  useRef:value=>refs[refIndex++]??={current:value},
+  useEffect:(run,deps)=>{
+   const i=effectIndex++,previous=effects[i];
+   if(previous&&deps.every((value,j)=>value===previous.deps[j]))return;
+   previous?.cleanup?.();
+   effects[i]={deps,cleanup:run()};
+  }
  };
  const mod={exports:{}};
  const env={module:mod, exports:mod.exports,window,document,console,Math,Promise,Set,Date:class extends Date{static now(){return now}},
@@ -33,9 +44,15 @@ function session(n,view='chat'){
   gameRealtimeConnected:()=>true,notifySectionUpdates:(gameId)=>{for(const f of events.get('gos-sims:section-updates')||[])f({type:'gos-sims:section-updates',detail:{gameId}})}
  }:null;
  vm.runInNewContext('(function(require,module,exports){'+js+'})',env)(requireMock,mod,mod.exports);
- mod.exports.useSectionUpdates('game-a','student-'+n,view,false);
+ function render(next={}){
+  ({gameId,userId,view,readOnly}={gameId,userId,view,readOnly,...next});
+  refIndex=0;effectIndex=0;
+  mod.exports.useSectionUpdates(gameId,userId,view,readOnly);
+ }
+ render();
  return {calls,document,
   getCounts(){return state},setLateVote(){lateVote=true},setQuota(){quota=true},
+  render,setMarkResponse(response){markResponse=response},setNextReadResponse(response){nextReadResponse=response},
   getPollTicks(){return pollTicks},activePolls(){return timers.filter(t=>!t.cancelled&&t.period).length},
   event(type='gos-sims:refresh',table='game_votes'){if(type==='gos-sims:refresh')lateVote=true;for(const f of events.get(type)||[])f({type,detail:{gameId:'game-a',table}})},
   visible(next){document.visibilityState=next?'visible':'hidden';for(const f of docs.get('visibilitychange')||[])f()},
@@ -45,7 +62,7 @@ function session(n,view='chat'){
   }
   // Timer lists compact after elapsed tests; callbacks may append new timers.
   },
-  dispose(){cleanups.forEach(f=>f());assert.equal((events.get('gos-sims:refresh')||[]).length,0,'Listeners removed')}
+  dispose(){effects.forEach(effect=>effect.cleanup?.());assert.equal((events.get('gos-sims:refresh')||[]).length,0,'Listeners removed');assert.equal((docs.get('visibilitychange')||[]).length,0,'Visibility listeners removed')}
  };
 }
 async function tick(clients,steps=1){for(let i=0;i<steps;i++){now+=1000;for(const c of clients)c.tick();await Promise.resolve();await Promise.resolve()}}
@@ -74,6 +91,42 @@ async function tick(clients,steps=1){for(let i=0;i<steps;i++){now+=1000;for(cons
  await tick([one],25);one.event('gos-sims:section-updates');await tick([one],11);
  assert.equal(one.calls.length,beforeHidden+2,'Explicit section-read invalidation reconciles within the bounded stagger window');
  one.dispose();
+ const hiddenSignals=Array.from({length:100},(_,i)=>session(6000+i));
+ const quietReturn=session(6111);
+ const signalGroup=[...hiddenSignals,quietReturn];
+ await tick(signalGroup,12);
+ signalGroup.forEach(c=>c.visible(true));await tick(signalGroup,20);
+ const priorSignalReads=signalGroup.map(c=>c.calls.length);
+ signalGroup.forEach(c=>c.visible(false));
+ for(let i=0;i<10;i++){
+  hiddenSignals.forEach(c=>c.event('gos-sims:refresh','event_assignments'));
+  quietReturn.event('gos-sims:refresh','chat_messages');
+  await tick(signalGroup);
+ }
+ assert.deepEqual(signalGroup.map(c=>c.calls.length),priorSignalReads,'Hidden invalidations send no requests');
+ signalGroup.forEach(c=>{c.visible(true);c.visible(true)});await tick(signalGroup,20);
+ const catchUpReads=hiddenSignals.reduce((sum,c,i)=>sum+c.calls.length-priorSignalReads[i],0);
+ assert.equal(catchUpReads,100,'A recently focused tab recovers one relevant hidden invalidation on return');
+ assert(hiddenSignals.every((c,i)=>c.calls.length===priorSignalReads[i]+1),'Each tab sends one catch-up read for the burst');
+ assert.equal(quietReturn.calls.length,priorSignalReads.at(-1),'Irrelevant events and quick returns retain the 60s focus guard');
+ signalGroup.forEach(c=>c.dispose());
+ for(const status of [503,402]){
+  const interrupted=session(6122);await tick([interrupted],12);
+  let releaseRead;
+  interrupted.setNextReadResponse(()=>new Promise(resolve=>{releaseRead=resolve}));
+  interrupted.event('gos-sims:refresh','game_votes');await tick([interrupted],17);
+  assert(releaseRead,'A visible read is in flight');
+  assert.equal(interrupted.calls.length,2,'A normal initial read and one in-flight read');
+  interrupted.visible(false);
+  interrupted.event('gos-sims:refresh','event_assignments');
+  interrupted.visible(true);
+  releaseRead({status,error:{code:status===402?'quota':'PGRST003'}});
+  await tick([interrupted],119);
+  assert.equal(interrupted.calls.length,2,'The pending read respects a newly imposed backoff or restriction');
+  await tick([interrupted],8);
+  assert.equal(interrupted.calls.length,status===402?2:3,'One pending read survives a temporary failure and is discarded on HTTP 402');
+  interrupted.dispose();
+ }
  // A confirmed read removes the old badge locally. The server read should
  // not be duplicated while the staggered initial request is still pending.
  const acknowledged=session(777,'votes');
@@ -121,6 +174,59 @@ async function tick(clients,steps=1){for(let i=0;i<steps;i++){now+=1000;for(cons
  const peakMarks=Math.max(...markSeconds.values());
  assert(peakMarks<=20,'One-second first-dashboard SQL write peak must be bounded: '+peakMarks);
  dashboardClients.forEach(c=>c.dispose());
+
+ const hiddenEntries=Array.from({length:100},(_,i)=>session(4000+i,'dashboard',false));
+ await tick(hiddenEntries,20);
+ const hiddenMarks=hiddenEntries.flatMap(c=>c.calls.filter(x=>x.method==='mark_section_read')).length;
+ assert.equal(hiddenMarks,0,'A section first opened in a hidden tab has not been seen');
+ const firstVisibleAt=new Date(now).toISOString();
+ hiddenEntries.forEach(c=>{c.visible(true);c.visible(true)});
+ await tick(hiddenEntries,3);
+ assert(hiddenEntries.every(c=>!c.calls.some(x=>x.method==='mark_section_read')),'First foreground dashboard keeps its jitter');
+ await tick(hiddenEntries,18);
+ const resumedMarks=hiddenEntries.flatMap(c=>c.calls.filter(x=>x.method==='mark_section_read'));
+ assert.equal(resumedMarks.length,100,'Exactly one mark per first actual visible visit');
+ assert(resumedMarks.every(x=>x.args.p_seen_at===firstVisibleAt),'Server uses the first visible time');
+ hiddenEntries.forEach(c=>c.dispose());
+
+ const enteredVisibleAt=new Date(now).toISOString();
+ const deferred=session(4200,'votes');await tick([deferred],1);deferred.visible(false);
+ await tick([deferred],10);
+ assert(!deferred.calls.some(x=>x.method==='mark_section_read'),'Pause before a delayed visible mark runs');
+ deferred.event();deferred.visible(true);await tick([deferred],3);
+ assert.equal(deferred.calls.find(x=>x.method==='mark_section_read')?.args.p_seen_at,enteredVisibleAt,
+  'Items arriving while hidden remain newer than the original visible entry');
+ await tick([deferred],9);
+ assert.equal(deferred.getCounts().votes,4,'The newer badge must remain unread');
+ deferred.visible(false);deferred.visible(true);await tick([deferred],10);
+ assert.equal(deferred.calls.filter(x=>x.method==='mark_section_read').length,1,'Resuming the same visit does not repeat its mark');
+ deferred.dispose();
+
+ for(const next of [{view:'chat'},{gameId:'game-b',view:'chat'},{userId:undefined},{readOnly:true}]){
+  const abandoned=session(4300,'votes',false);
+  abandoned.render(next);abandoned.visible(true);await tick([abandoned],3);
+  assert(!abandoned.calls.some(x=>x.method==='mark_section_read'),'A hidden mark cannot cross section, game, account or read-only scope');
+  abandoned.dispose();
+ }
+ const scoped=session(4399,'votes');
+ let releaseMark;
+ scoped.setMarkResponse(()=>new Promise(resolve=>{releaseMark=resolve}));
+ await tick([scoped],2);assert(releaseMark,'A visible mark was started');
+ scoped.render({gameId:'game-b',view:'chat'});await tick([scoped],12);
+ releaseMark({status:200,error:null});await tick([scoped],1);
+ assert.equal(scoped.getCounts().votes,4,'A late mark cannot clear the badge of another game');
+ scoped.dispose();
+ for(const request of [
+  async()=>({status:503,error:{code:'PGRST003'}}),
+  async()=>{throw new Error('simulated connection failure')}
+ ]){
+  const failed=session(4400,'votes');failed.setMarkResponse(request);
+  await tick([failed],20);
+  assert.equal(failed.getCounts().votes,4,'A failed mark leaves the badge unread');
+  assert.equal(failed.calls.filter(x=>x.method==='mark_section_read').length,1,'A failed mark does not automatically restart');
+  failed.dispose();
+ }
+
  const hidden=Array.from({length:100},(_,i)=>session(5000+i));
  await tick(hidden,12);
  hidden.forEach(c=>c.visible(false));
@@ -140,5 +246,5 @@ async function tick(clients,steps=1){for(let i=0;i<steps;i++){now+=1000;for(cons
  assert.equal(quota.activePolls(),0,'HTTP 402 must not restart polling on focus');
  assert.equal(quota.calls.length,1,'No automatic retries after HTTP 402');quota.dispose();
  console.log('PASS: 100 hidden clients, zero periodic badge callbacks; exactly one resume; HTTP 402 stops timer.');
- console.log(JSON.stringify({status:'PASS',clients:100,burstEvents:6000,burstSeconds:60,burstRpcCalls:burstReads,initialBadgeReads:initialReads,peakReadsPerSecond:peak,initialDashboardMarks:marks.length,peakDashboardMarksPerSecond:peakMarks,baselineClients:40,baselineInvalidations:24000,baselineRpcCalls:reads,source:'actual useSectionUpdates transpiled TS',network:'synthetic',liveDatabaseReads:0,hidden_tab:'paused',on_return:'reconciled',confirmedRead:'optimistic',concurrentNotification:'preserved'},null,2));
+ console.log(JSON.stringify({status:'PASS',clients:100,burstEvents:6000,burstSeconds:60,burstRpcCalls:burstReads,initialBadgeReads:initialReads,peakReadsPerSecond:peak,initialDashboardMarks:marks.length,peakDashboardMarksPerSecond:peakMarks,hiddenDashboardMarks:hiddenMarks,resumedDashboardMarks:resumedMarks.length,hiddenInvalidationCatchUpReads:catchUpReads,baselineClients:40,baselineInvalidations:24000,baselineRpcCalls:reads,source:'actual useSectionUpdates transpiled TS',network:'synthetic',liveDatabaseReads:0,hidden_tab:'paused',on_return:'reconciled',confirmedRead:'optimistic',concurrentNotification:'preserved'},null,2));
 })().catch(error=>{console.error(error);process.exitCode=1});

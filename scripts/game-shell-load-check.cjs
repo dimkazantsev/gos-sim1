@@ -80,6 +80,12 @@ function fixture(){
    return Promise.resolve({data:table==='event_assignments'?[{case_id:'one'},{case_id:'two'}]:[{case_id:'two'},{case_id:'three'}],error:null}).then(resolve,reject);
   }};return q;
  },rpc:async(name,args)=>{queries.push({rpc:name,args});return {data:name==='get_my_pending_event_count'?3:{pending:4},error:null}}};
+ // The transport implementation is exercised in blitz-network-resilience-check.cjs.
+ env.fetchBlitzInboxCounts=async(gameId,userId)=>{
+  assert.equal(userId,env.me.user_id,'The badge requests counts in the current user scope');
+  const result=await env.supabase.rpc('blitz_inbox_counts',{p_game:gameId});
+  return result.error?null:result.data;
+ };
  return {env,queries,events,blitz};
 }
 async function main(){

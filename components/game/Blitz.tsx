@@ -5,7 +5,7 @@ import {createPortal} from 'react-dom';
 import {RefreshCw,X} from 'lucide-react';
 import {useDialog} from '../ui/useDialog';
 import {supabase} from '@/lib/supabase';
-import {blitzBoundedRequest} from './blitzRequest';
+import {blitzBoundedRequest,fetchBlitzInboxCounts,invalidateBlitzInboxCounts,type BlitzInboxCounts} from './blitzRequest';
 import {GAME_DATA_REFRESH_EVENT,gameRealtimeConnected} from './useGameTableSync';
 type Row={server_now?:string;remaining_at_receipt?:number;receipt_monotonic?:number;id:string;question:string|null;topic:string;options:string[]|null;stage_no:number;available_at?:string;started_at?:string|null;deadline?:string;answered_at?:string|null;chosen_index?:number|null;correct_index?:number|null;is_correct?:boolean|null;explanation?:string|null;legal_act?:string|null;article?:string|null;source_url?:string|null};
 // Серверные часы определяют оставшийся срок; время телефона не используется как доказательство.
@@ -180,7 +180,6 @@ export function BlitzOverlay({gameId,userId,stageKey='',enabled}:{gameId:string;
  </section></div>;
 }
 type BlitzArchiveProps={gameId:string;userId:string;open:boolean;onClose:()=>void};
-type BlitzInboxCounts={pending:number;scheduled:number;answered:number};
 
 export function BlitzArchive(props:BlitzArchiveProps){
  useEffect(()=>{
@@ -202,6 +201,7 @@ function BlitzArchivePanel({gameId,userId,open,onClose}:BlitzArchiveProps){
  const [activeSeconds,setActiveSeconds]=useState(20),[activeError,setActiveError]=useState('');
  const [answerBusy,setAnswerBusy]=useState(false);
  const activeLock=useRef(false);
+ const activeTurn=useRef(false);
  useEffect(()=>()=>{activeLock.current=false},[]);
  const archiveTimeoutFinalized=useRef('');
  async function openSelected(id:string){
@@ -214,6 +214,7 @@ function BlitzArchivePanel({gameId,userId,open,onClose}:BlitzArchiveProps){
    if(result.error){setActiveError(userError(result.error));void refresh();return;}
    if(!result.data){setActiveError('Вопрос уже закрыт или недоступен.');void refresh();return;}
    const question=withBlitzClock(result.data as Row,requestedAt);
+   activeTurn.current=true;
    setActive(question);
    setActiveSeconds(remainingBlitzSeconds(question));
   }catch(e){if(activeLock.current)setActiveError((userError(e)||'Вопрос не открылся.'))}
@@ -247,11 +248,10 @@ function BlitzArchivePanel({gameId,userId,open,onClose}:BlitzArchiveProps){
   },ms);
   return()=>window.clearTimeout(timer);
  },[active?.id,active?.deadline,!!activeFeedback,answerBusy]);
- useEffect(()=>{if(!activeFeedback)return;const timer=window.setTimeout(()=>{setActive(null);setActiveFeedback(null);void refresh()},4800);return()=>window.clearTimeout(timer)},[activeFeedback]);
+ useEffect(()=>{if(!activeFeedback)return;const timer=window.setTimeout(()=>{activeTurn.current=false;setActive(null);setActiveFeedback(null);void refresh()},4800);return()=>window.clearTimeout(timer)},[activeFeedback]);
 
  const request=useRef(0);
  const openFilter=useRef<typeof filter|null>(null);
- const countRequest=useRef<Promise<BlitzInboxCounts|null>|null>(null);
  const dialogRef=useDialog(open,onClose);
  const load=useCallback(async(next=0,refreshToken?:number)=>{
   if(openFilter.current!==filter)return;
@@ -277,16 +277,13 @@ function BlitzArchivePanel({gameId,userId,open,onClose}:BlitzArchiveProps){
   const token=++request.current;
   setLoading(true);setError('');
   // The counter finalizes expired attempts before we fetch the filtered history.
-  // Both tabs share the in-flight counter for this game and user.
-  const counter=countRequest.current??=blitzBoundedRequest(signal=>supabase.rpc('blitz_inbox_counts',{p_game:gameId}).abortSignal(signal))
-   .then(r=>r.error?null:r.data as BlitzInboxCounts|null)
-   .catch(()=>null)
-   .finally(()=>{countRequest.current=null});
-  const result=await counter;
+  const result=await fetchBlitzInboxCounts(gameId,userId,()=>
+   token===request.current&&openFilter.current===filter&&!activeTurn.current&&!activeLock.current
+  );
   if(token!==request.current)return;
   if(result)setCounts(result);
   await load(0,token);
- },[gameId,filter,load]);
+ },[gameId,userId,filter,load]);
  useEffect(()=>{setRows([]);
   setOffset(0);setHasMore(false);setListFilter(filter);
   if(!open){setLoading(false);return}
@@ -296,11 +293,17 @@ function BlitzArchivePanel({gameId,userId,open,onClose}:BlitzArchiveProps){
  },[filter,open,refresh]);
  useEffect(()=>{
   if(!open)return;
-  const update=()=>{if(!active)void refresh()};
+  const update=()=>{
+   invalidateBlitzInboxCounts(gameId,userId);
+   if(active)return;
+   const token=++request.current;
+   // Let the badge process the same signal before starting the new count.
+   void Promise.resolve().then(()=>{if(token===request.current)void refresh()});
+  };
   window.addEventListener('blitz:updated',update);
   const timer=window.setInterval(()=>{if(!active&&document.visibilityState==='visible')void refresh()},20000);
   return()=>{window.removeEventListener('blitz:updated',update);window.clearInterval(timer)};
- },[open,refresh,active?.id]);
+ },[gameId,userId,open,refresh,active?.id]);
  if(!open||typeof document==='undefined')return null;
  return createPortal(<div className="blitzArchiveBackdrop" onMouseDown={e=>{if(e.target===e.currentTarget)onClose()}}>
   <section ref={dialogRef} tabIndex={-1} className="surface blitzArchive blitzArchiveModal" role="dialog" aria-modal="true" aria-label="История блиц-вопросов">
@@ -337,7 +340,7 @@ function BlitzArchivePanel({gameId,userId,open,onClose}:BlitzArchiveProps){
         className={activeFeedback?(i===activeFeedback.correct_index?'correct':i===activeFeedback.chosen_index?'incorrect':''):''}>{option}</button>
       )}</div>
       {activeFeedback&&<p className="blitzInlineFeedback">{activeFeedback.is_correct?'Верно.':'Неверно или время истекло.'} {activeFeedback.explanation}</p>}
-      {activeError&&activeSeconds===0&&!answerBusy&&!activeFeedback&&<button type="button" className="secondary" onClick={()=>{setActive(null);setActiveError('');void refresh()}}>Вернуться к списку · Проверить результат</button>}
+      {activeError&&activeSeconds===0&&!answerBusy&&!activeFeedback&&<button type="button" className="secondary" onClick={()=>{activeTurn.current=false;setActive(null);setActiveError('');void refresh()}}>Вернуться к списку · Проверить результат</button>}
      </div>}
     </article>;
    })}</div>

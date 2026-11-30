@@ -18,7 +18,7 @@ export function useSectionUpdates(gameId:string|undefined,userId:string|undefine
   lastRelevantMutationAt.current=0;
   if(!gameId||!userId||readOnly)return;
   const scopedGameId=gameId;
-  let live=true,running=false,queued=false,blocked=false,initialPending=true;
+  let live=true,running=false,queued=false,blocked=false,initialPending=true,needsVisibleRead=false;
   let lastFallbackAt=Date.now(),lastFocusAt=0,lastStartedAt=0,recoveryAfter=0;
   // FNV-1a avoids grouping sequential participant IDs into the same second.
   const userJitter=[...userId].reduce((hash,char)=>Math.imul(hash^char.charCodeAt(0),16777619)>>>0,2166136261)%9000;
@@ -26,7 +26,10 @@ export function useSectionUpdates(gameId:string|undefined,userId:string|undefine
   let poll:ReturnType<typeof setInterval>|null=null;
   function stopPolling(){if(poll!==null){clearInterval(poll);poll=null}}
   async function load(){
-   if(!live||blocked||document.visibilityState!=='visible'||Date.now()<recoveryAfter)return;
+   if(!live||blocked)return;
+   if(document.visibilityState!=='visible'){needsVisibleRead=true;return}
+   // An older request may extend the backoff after this read was queued.
+   if(Date.now()<recoveryAfter){schedule();return}
    if(running){queued=true;return}
    running=true;lastStartedAt=Date.now();
    const startedVersion=optimisticVersion.current;
@@ -46,10 +49,16 @@ export function useSectionUpdates(gameId:string|undefined,userId:string|undefine
    finally{running=false;if(queued&&live){queued=false;schedule()}}
   }
   function schedule(userInitiated=false){
-   if(!live||blocked||initialPending||pending!==undefined||document.visibilityState!=='visible')return;
+   if(!live||blocked||initialPending)return;
+   if(pending!==undefined||document.visibilityState!=='visible'){
+    if(document.visibilityState!=='visible')needsVisibleRead=true;
+    return;
+   }
    // Cold invalidation: stagger simultaneous classroom broadcasts as well as
    // the initial bootstrap. Inside the 15-second window, retain the cap.
-   pending=setTimeout(()=>{pending=undefined;void load()},Math.max(userInitiated?250:250+userJitter,15000-(Date.now()-lastStartedAt)));
+   const now=Date.now();
+   pending=setTimeout(()=>{pending=undefined;void load()},
+    Math.max(userInitiated?250:250+userJitter,15000-(now-lastStartedAt),recoveryAfter-now));
   }
   const invalidated=(e:Event)=>{
    const detail=(e as CustomEvent<{gameId:string;table?:string}>).detail;
@@ -59,10 +68,17 @@ export function useSectionUpdates(gameId:string|undefined,userId:string|undefine
    schedule();
   };
   const focused=()=>{
-   if(document.visibilityState!=='visible'){stopPolling();return}
+   if(document.visibilityState!=='visible'){
+    stopPolling();
+    if(pending!==undefined){clearTimeout(pending);pending=undefined;needsVisibleRead=true}
+    return;
+   }
    startPolling();
-   const now=Date.now();if(now-lastFocusAt<60000)return;
-   lastFocusAt=now;schedule(true);
+   const now=Date.now(),recentlyFocused=now-lastFocusAt<60000;
+   // A relevant hidden update overrides the ordinary focus guard once.
+   if(recentlyFocused&&!needsVisibleRead)return;
+   lastFocusAt=now;needsVisibleRead=false;
+   schedule(!recentlyFocused&&lastStartedAt!==0);
   };
   // Spread initial counters across classroom clients.
   const initial=setTimeout(()=>{initialPending=false;void load()},600+userJitter);
@@ -86,34 +102,46 @@ export function useSectionUpdates(gameId:string|undefined,userId:string|undefine
  },[gameId,userId,readOnly]);
  useEffect(()=>{
   if(!gameId||!userId||readOnly||!READABLE_SECTIONS.has(view))return;
-  // New items arriving after entry remain unread.
-  const enteredAtMs=Date.now();
-  const enteredAt=new Date(enteredAtMs).toISOString();
-  let active=true;
-  // For a returning classroom, the first dashboard read marker is optional
-  // background work. Never send 12 identical-timed writes 1.5s after entry.
-  // A later explicit navigation keeps the original responsive 1.5s delay.
+  let active=true,sent=false,firstVisibleAt:number|undefined;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  // Keep first dashboard acknowledgements spread across the classroom.
   const scope=gameId+':'+userId;
   const firstDashboard=view==='dashboard'&&firstDashboardReadScope.current!==scope;
-  if(firstDashboard)firstDashboardReadScope.current=scope;
-  const stamp=[...(userId+':dashboard-read')].reduce((h,c)=>
-   Math.imul(h^c.charCodeAt(0),16777619)>>>0,2166136261);
-  const acknowledgementDelay=firstDashboard?5000+stamp%12000:1500;
-  const id=setTimeout(()=>{
-   void supabase.rpc('mark_section_read',{p_game_id:gameId,p_section:view,p_seen_at:enteredAt})
-    .then(r=>{
-     if(!active||r.error)return;
-     // The server marks only items that existed when the section was entered.
-     // Never optimistically hide notifications arriving after that moment.
-     if(lastRelevantMutationAt.current<=enteredAtMs){
-      optimisticVersion.current+=1;
-      setCounts(previous=>({...previous,[view]:0}));
-     }
-     // The current hook already updates its badge locally. Re-broadcasting
-     // this same acknowledgement schedules a redundant get_section_updates RPC.
-    });
-  },acknowledgementDelay);
-  return()=>{active=false;clearTimeout(id)};
+  const acknowledgementDelay=firstDashboard
+   ?5000+[...(userId+':dashboard-read')].reduce((h,c)=>
+    Math.imul(h^c.charCodeAt(0),16777619)>>>0,2166136261)%12000
+   :1500;
+  async function acknowledge(){
+   timer=undefined;
+   const enteredAtMs=firstVisibleAt;
+   if(!active||sent||enteredAtMs===undefined||document.visibilityState!=='visible')return;
+   sent=true;
+   if(firstDashboard)firstDashboardReadScope.current=scope;
+   try{
+    const result=await supabase.rpc('mark_section_read',{p_game_id:gameId,p_section:view,p_seen_at:new Date(enteredAtMs).toISOString()});
+    if(!active||result.error)return;
+    // A later notification must remain unread, including during a tab switch.
+    if(lastRelevantMutationAt.current<=enteredAtMs){
+     optimisticVersion.current+=1;
+     setCounts(previous=>({...previous,[view]:0}));
+    }
+   }catch{/* A rejected acknowledgement leaves the badge unread. */}
+  }
+  function handleVisibility(){
+   if(!active||sent)return;
+   if(document.visibilityState!=='visible'){
+    clearTimeout(timer);timer=undefined;return;
+   }
+   // Use the first moment the user could actually see this visit.
+   firstVisibleAt??=Date.now();
+   if(timer===undefined)timer=setTimeout(acknowledge,acknowledgementDelay);
+  }
+  handleVisibility();
+  document.addEventListener('visibilitychange',handleVisibility);
+  return()=>{
+   active=false;clearTimeout(timer);
+   document.removeEventListener('visibilitychange',handleVisibility);
+  };
  },[gameId,userId,view,readOnly]);
  return counts;
 }
