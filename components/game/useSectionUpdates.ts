@@ -111,21 +111,21 @@ export function useSectionUpdates(gameId:string|undefined,userId:string|undefine
    ?5000+[...(userId+':dashboard-read')].reduce((h,c)=>
     Math.imul(h^c.charCodeAt(0),16777619)>>>0,2166136261)%12000
    :1500;
-  function acknowledge(){
+  async function acknowledge(){
    timer=undefined;
    const enteredAtMs=firstVisibleAt;
    if(!active||sent||enteredAtMs===undefined||document.visibilityState!=='visible')return;
    sent=true;
    if(firstDashboard)firstDashboardReadScope.current=scope;
-   void supabase.rpc('mark_section_read',{p_game_id:gameId,p_section:view,p_seen_at:new Date(enteredAtMs).toISOString()})
-    .then(r=>{
-     if(!active||r.error)return;
-     // A later notification must remain unread, including during a tab switch.
-     if(lastRelevantMutationAt.current<=enteredAtMs){
-      optimisticVersion.current+=1;
-      setCounts(previous=>({...previous,[view]:0}));
-     }
-    }).catch(()=>{/* A rejected acknowledgement leaves the badge unread. */});
+   try{
+    const result=await supabase.rpc('mark_section_read',{p_game_id:gameId,p_section:view,p_seen_at:new Date(enteredAtMs).toISOString()});
+    if(!active||result.error)return;
+    // A later notification must remain unread, including during a tab switch.
+    if(lastRelevantMutationAt.current<=enteredAtMs){
+     optimisticVersion.current+=1;
+     setCounts(previous=>({...previous,[view]:0}));
+    }
+   }catch{/* A rejected acknowledgement leaves the badge unread. */}
   }
   function handleVisibility(){
    if(!active||sent)return;
