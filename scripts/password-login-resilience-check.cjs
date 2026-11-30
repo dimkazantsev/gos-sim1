@@ -1,14 +1,19 @@
 /* Password entry and role restoration: deterministic mock, no real users or game writes. */
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),ts=require('typescript');
-const source=ts.transpileModule(fs.readFileSync('app/page.tsx','utf8'),{
+function compile(file){return ts.transpileModule(fs.readFileSync(file,'utf8'),{
  compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}
-}).outputText;
+}).outputText}
+const source=compile('app/page.tsx'),authSource=compile('lib/authTransport.ts');
+const errorSource=compile('lib/userError.ts'),clientSource=compile('lib/supabase.ts'),refreshSource=compile('lib/boundedSessionRefresh.ts');
+function loadModule(source,globals={}){
+ const exports={};vm.runInNewContext(source,{exports,...globals});return exports;
+}
 const nodes=(node,match)=>!node||typeof node!=='object'?[]:[
  ...(match(node)?[node]:[]),...[node.props?.children].flat(Infinity).flatMap(v=>nodes(v,match))];
 const label=node=>node==null||typeof node==='boolean'?'':typeof node==='object'?[node.props?.children].flat(Infinity).map(label).join(''):String(node);
 const successful={data:{session:{access_token:'fixture-access',refresh_token:'fixture-refresh',user:{id:'fixture-user'}},user:{id:'fixture-user'}},error:null};
-function harness({teacher=false,teacherGames=[{id:'old-game',status:'open'},{id:'latest-game',status:'open'}],lastGame='latest-game',
+function harness({services,teacher=false,teacherGames=[{id:'old-game',status:'open'},{id:'latest-game',status:'open'}],lastGame='latest-game',
  memberships=[{game_id:'first-game',kind:'student',joined_at:'2026-10-01'},{game_id:'second-game',kind:'student',joined_at:'2026-11-01'}],
  responses=[successful],online=true,adoptions=[{error:null}],teacherError=null,membershipError=null}={}){
  const slots=[],navigation=[],calls={auth:0,adopt:0,profiles:0,teacherList:0,access:0,membership:0,saved:0},storage=new Map();
@@ -38,15 +43,12 @@ function harness({teacher=false,teacherGames=[{id:'old-game',status:'open'},{id:
    throw Error('Unexpected RPC '+name);
   }
  };
- const errors={};const loadError=fs.readFileSync('lib/userError.ts','utf8');
- new Function('exports',ts.transpileModule(loadError,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText)(errors);
- const transport={};
- new Function('exports',ts.transpileModule(fs.readFileSync('lib/authTransport.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText)(transport);
+ const errors=loadModule(errorSource),transport=loadModule(authSource);
  const requireFor=name=>{
   if(name==='react')return react;
   if(name==='react/jsx-runtime')return{jsx,jsxs:jsx};
   if(name==='next/navigation')return{useRouter:()=>({push:url=>navigation.push(url)})};
-  if(name==='@/lib/supabase')return{supabase:api,createPasswordAuthClient:()=>({auth:{async signInWithPassword(opts){
+  if(name==='@/lib/supabase')return services||{supabase:api,createPasswordAuthClient:()=>({auth:{async signInWithPassword(opts){
    calls.auth++;assert.equal(opts.email,'probe@example.com');return responses[Math.min(calls.auth-1,responses.length-1)];
   }}})};
   if(name==='@/lib/userError')return errors;
@@ -72,11 +74,138 @@ function harness({teacher=false,teacherGames=[{id:'old-game',status:'open'},{id:
   toggleRemember(){change(n=>n.type==='input'&&n.props.type==='checkbox',true)},
   preferGame(id){storage.set('gos-id:last-member-game:fixture-user',id)},
   error:()=>label(nodes(tree,n=>n.props?.role==='alert')[0]),
+  busy(){return nodes(render(),n=>n.type==='form')[0].props['aria-busy']},
+  fillPassword(){
+   change(n=>n.type==='input'&&n.props.type==='email','probe@example.com');
+   change(n=>n.type==='input'&&n.props.type==='password','fixture-pass');
+  },
+  fillInvite(kind){
+   nodes(tree,n=>n.type==='button'&&label(n).includes('Первый вход по приглашению'))[0].props.onClick();render();
+   if(kind==='guest'){nodes(tree,n=>n.type==='button'&&label(n)==='Гость')[0].props.onClick();render();}
+   change(n=>n.props?.name==='fullName','Участник Тестовый');
+   change(n=>n.props?.name==='gameCode','TEST');
+   change(n=>n.props?.id==='invite-code','QA-CODE');
+   if(kind==='student')change(n=>n.props?.name==='group','Учебная группа');
+  },
   async submit(){const form=nodes(tree,n=>n.type==='form')[0];assert(form);await form.props.onSubmit({preventDefault(){}});render()}
  };
 }
+// Use the real Auth/PostgREST SDK and app transport with only network and timers replaced.
+function networkFixture(stalled,{teacher=false,partial=false,partialStatus=200}={}){
+ const base='https://fixture.invalid',timers=new Map(),calls=[];
+ const anonymousId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',gameId='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+ const personalId='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+ const authUser=is_anonymous=>({id:is_anonymous?anonymousId:personalId,aud:'authenticated',role:'authenticated',is_anonymous,user_metadata:{full_name:'Участник Тестовый'}});
+ const encode=value=>Buffer.from(JSON.stringify(value)).toString('base64url');
+ const authSession=anonymous=>({access_token:encode({alg:'HS256'})+'.'+encode({sub:authUser(anonymous).id,exp:Math.floor(Date.now()/1000)+3600})+'.fixture-sig',
+  refresh_token:'fixture-refresh',expires_in:3600,token_type:'bearer',user:authUser(anonymous)});
+ function json(body){return Response.json(body)}
+ let now=0,sequence=0,held;
+ const network=async(url,init)=>{
+  const parsed=new URL(url);assert.equal(parsed.origin,base);
+  const key=init.method+' '+parsed.pathname;
+  const claims=new Headers(init.headers).get('authorization')?.split('.')[1];
+  const userId=claims?JSON.parse(Buffer.from(claims,'base64url').toString()).sub:null;
+  calls.push({key,userId,body:init.body?JSON.parse(init.body):null});
+  if(key===stalled&&!held){
+   held={signal:init.signal,aborts:0};
+   if(partial){
+    const body=new ReadableStream({start(controller){
+     controller.enqueue(new TextEncoder().encode('{'));
+     init.signal?.addEventListener('abort',()=>{held.aborts++;controller.error(init.signal.reason)},{once:true});
+    }});
+    return new Response(body,{status:partialStatus,headers:{'content-type':'application/json'}});
+   }
+   return new Promise((_resolve,reject)=>init.signal?.addEventListener('abort',()=>{held.aborts++;reject(init.signal.reason)},{once:true}));
+  }
+  switch(key){
+  case 'POST /auth/v1/signup':return json(authSession(true));
+  case 'POST /auth/v1/token':return json(authSession(false));
+  case 'GET /auth/v1/user':return json(authUser(false));
+  case 'POST /auth/v1/logout':return new Response(null,{status:204});
+  case 'GET /rest/v1/teacher_profiles':return json(teacher?[{last_game_id:null,user_id:personalId}]:[]);
+  case 'PATCH /rest/v1/teacher_profiles':return new Response(null,{status:204});
+  case 'GET /rest/v1/game_members':return json([{game_id:gameId,kind:'student'}]);
+  case 'POST /rest/v1/rpc/list_my_teacher_games':return json({games:[{id:gameId,status:'open'}]});
+  case 'POST /rest/v1/rpc/ensure_my_game_access':return json(null);
+  case 'POST /rest/v1/rpc/join_game_as_role':return json(gameId);
+  default:throw Error('Unexpected fixture route '+key);
+  }
+ };
+ const globals={URL,URLSearchParams,Headers,Response,AbortController,fetch:network,performance,window:{},
+  setTimeout(fn,delay){const id=++sequence;timers.set(id,{fn,at:now+delay});return id;},
+  clearTimeout(id){timers.delete(id);}};
+ const libs={'./userError':loadModule(errorSource),'./authTransport':loadModule(authSource,globals),
+  './boundedSessionRefresh':loadModule(refreshSource,globals),'@supabase/supabase-js':require('@supabase/supabase-js')};
+ const services=loadModule(clientSource,{...globals,require:name=>libs[name],process:{env:{NEXT_PUBLIC_SUPABASE_URL:base}}});
+ return {services,calls,gameId,anonymousId,get held(){return held;},get timers(){return timers.size;},
+  async seedTeacher(){const {access_token,refresh_token}=authSession(false);
+   assert.equal((await services.supabase.auth.setSession({access_token,refresh_token})).error,null);},
+  advance(ms){now+=ms;for(const [id,timer] of timers)if(timer.at<=now){timers.delete(id);timer.fn();}}
+ };
+}
+
+const nextTurn=()=>new Promise(resolve=>setImmediate(resolve));
+async function assertUnlocksOnDeadline({operation,limit,kind,teacher=false,switchTeacher=false,partial=false}){
+ const fixture=networkFixture(operation,{teacher,partial});
+ const form=harness({services:fixture.services});
+ if(switchTeacher)await fixture.seedTeacher();
+ if(kind)form.fillInvite(kind);else form.fillPassword();
+ const pending=form.submit();await nextTurn();
+ assert(fixture.held,operation+' must be reached by the actual entry form');
+ assert(form.busy(),'The entry form waits for the pending request');
+ fixture.advance(limit-1);assert.equal(fixture.held.aborts,0,'No premature cancellation');
+ fixture.advance(1);await nextTurn();
+ assert.equal(fixture.held.aborts,1,operation+' must abort once at '+limit+'ms');
+ assert.equal(form.busy(),false,'The form becomes usable without reloading');
+ await pending;
+ assert.match(form.error(),/Сервер .* не ответил|Повторите вход/,'Report the timeout in the existing form');
+ assert.deepEqual(form.navigation,[],'A timed out request does not authorize navigation');
+ assert.equal(fixture.calls.filter(call=>call.key===operation).length,1,'No automatic replay');
+ assert.equal(fixture.timers,0,'No timer remains after cancellation');
+ await form.submit();
+ assert.equal(fixture.calls.filter(call=>call.key===operation).length,switchTeacher?1:2);
+ assert.deepEqual(form.navigation,['/game/'+fixture.gameId]);
+ assert.equal(fixture.timers,0,'No timer remains after successful retry');
+ const joins=fixture.calls.filter(call=>call.key==='POST /rest/v1/rpc/join_game_as_role');
+ if(kind){
+  assert.equal(joins.at(-1).body.p_expected_kind,kind==='guest'?'observer':'student');
+  assert.equal(joins.at(-1).userId,fixture.anonymousId,'Only the anonymous identity may join in this fixture');
+  if(operation.endsWith('/join_game_as_role'))assert.equal(fixture.calls.filter(call=>call.key==='POST /auth/v1/signup').length,1,'Retry reuses the anonymous session');
+ }
+}
+
 async function main(){
  const pass=async(name,fn)=>{try{await fn();console.log('PASS '+name)}catch(e){console.error('FAIL '+name+': '+e.stack);process.exitCode=1}};
+
+ for(const [operation,limit,kind,teacher=false,switchTeacher=false] of [
+  ['POST /auth/v1/signup',30000,'student'],
+  ['POST /auth/v1/logout',30000,'student',true,true],
+  ['POST /rest/v1/rpc/join_game_as_role',30000,'guest'],
+  ['GET /rest/v1/teacher_profiles',14000,null,true],
+  ['POST /rest/v1/rpc/list_my_teacher_games',30000,null,true],
+  ['POST /rest/v1/rpc/ensure_my_game_access',30000,null,true],
+  ['PATCH /rest/v1/teacher_profiles',30000,null,true]
+ ])await pass(operation+' releases entry by '+limit+'ms and allows an explicit retry',
+  ()=>assertUnlocksOnDeadline({operation,limit,kind,teacher,switchTeacher}));
+ await pass('Password response with partial JSON still expires without replay',
+  ()=>assertUnlocksOnDeadline({operation:'POST /auth/v1/token',limit:45000,partial:true}));
+ await pass('Joining as guest cannot hang on partially received JSON',
+  ()=>assertUnlocksOnDeadline({operation:'POST /rest/v1/rpc/join_game_as_role',limit:30000,kind:'guest',partial:true}));
+ for(const [operation,teacher] of [['GET /rest/v1/teacher_profiles',true],['GET /rest/v1/game_members',false]])
+  await pass(operation+' still expires at 14000ms after partial JSON',
+   ()=>assertUnlocksOnDeadline({operation,limit:14000,teacher,partial:true}));
+ await pass('A partial HTTP 402 unlocks the form and keeps the REST quota stop',async()=>{
+  const operation='POST /rest/v1/rpc/join_game_as_role';
+  const fixture=networkFixture(operation,{partial:true,partialStatus:402});
+  const form=harness({services:fixture.services});form.fillInvite('student');
+  const pending=form.submit();await nextTurn();fixture.advance(30000);await nextTurn();
+  assert.equal(form.busy(),false);await pending;
+  assert.match(form.error(),/код 402/);assert.equal(fixture.held.aborts,1);
+  await form.submit();
+  assert.equal(fixture.calls.filter(call=>call.key===operation).length,1,'The quota stop suppresses a second outbound request');
+  assert.deepEqual(form.navigation,[]);
+ });
 
  await pass('Password Auth allows a delayed first response without duplicate calls',async()=>{
   const mod={};

@@ -1,6 +1,6 @@
 import {userError} from './userError';
 import {fetchWithBoundedSessionRefresh} from './boundedSessionRefresh';
-import {fetchWithAuthTimeout,isAuthVerificationRequest} from './authTransport';
+import {fetchWithAuthTimeout,fetchWithGameEntryTimeout,isAuthVerificationRequest,readEntryResponse} from './authTransport';
 import { createClient } from '@supabase/supabase-js';
 
 const url =
@@ -14,6 +14,7 @@ const publishableKey =
 let restQuotaBlocked=false,restRetryAt=0;
 let restFailures=0,restFailureWindow=0,restOverloadUntil=0;
 const restPrefix=url.replace(/\/$/,'')+'/rest/v1/';
+const authPrefix=url.replace(/\/$/,'')+'/auth/v1/';
 // Per-tab HTTP concurrency guard. The supabase-js browser client talks to
 // PostgREST, not directly to Postgres: port 6543 is never a browser endpoint.
 // Limit only low-priority reads. Votes, other writes, and Auth bypass the gate.
@@ -158,6 +159,27 @@ function pausedRestResponse(status:402|429){
  return new Response(JSON.stringify({code:status===402?'exceeded_project_quota':'RATE_LIMITED',message:userError({status,message:'Too many requests'})}),{status,headers});
 }
 
+function gameEntryRequest(href:string,method:string){
+ const path=href.slice(restPrefix.length).split('?')[0];
+ return method==='POST'&&/^rpc\/(?:create_teacher_game_session|join_game_as_role|redeem_participant_reentry|list_my_teacher_games|ensure_my_game_access)$/.test(path)
+  ||method==='PATCH'&&path==='teacher_profiles';
+}
+
+function gameEntryRead(href:string,method:string){
+ if(method!=='GET')return false;
+ const queryAt=href.indexOf('?');
+ if(queryAt<0)return false;
+ const table=href.slice(restPrefix.length,queryAt);
+ if(table!=='teacher_profiles'&&table!=='game_members')return false;
+ const query=new URL(href).searchParams;
+ if(!query.get('user_id')?.startsWith('eq.'))return false;
+ const columns=query.get('select');
+ if(table==='teacher_profiles')return columns==='user_id'||columns==='last_game_id';
+ // The public entry uses these small membership projections to reopen a game.
+ const limit=Number(query.get('limit'));
+ return limit>0&&limit<=20&&(columns==='game_id'||columns==='game_id,kind,joined_at'||columns==='game_id,kind,games!inner(title,game_code)');
+}
+
 export const supabase = createClient(url, publishableKey, {
   global:{fetch:(input,init)=>measuredRequest(input,init,async()=>{
    const href=typeof input==='string'?input:input instanceof URL?input.href:input.url;
@@ -176,8 +198,8 @@ export const supabase = createClient(url, publishableKey, {
    const admitted=!safeRead||await acquireReadSlot(signal??undefined,foreground);
    if(!admitted)return busyReadResponse();
    let response:Response;
-   // Limit only read-only transport. An abort can stop an expensive slow
-   // response without accidentally resubmitting votes, chat or other writes.
+   // Only reads get the queue's deadline. Entry writes have a separate
+   // deadline and are never sent through this queue or automatically retried.
    const controller=safeRead?new AbortController():null;
    const onAbort=()=>controller?.abort();
    let requestTimer:ReturnType<typeof setTimeout>|undefined;
@@ -192,8 +214,17 @@ export const supabase = createClient(url, publishableKey, {
      requestTimer=setTimeout(()=>controller.abort(),SAFE_READ_TIMEOUT_MS);
     }
     const boundedInit=controller?{...init,signal:controller.signal}:init;
-    response=await (isAuthVerificationRequest(input,boundedInit)?fetchWithAuthTimeout(input,boundedInit):fetchWithBoundedSessionRefresh(input,boundedInit));
-   }catch(error){throw new Error(userError(error))}
+    if(rest&&gameEntryRequest(href,method))response=await fetchWithGameEntryTimeout(input,boundedInit);
+    else if(isAuthVerificationRequest(input,boundedInit)||method==='POST'&&href.startsWith(authPrefix)
+      &&/^(?:signup|logout|recover)(?:[?#]|$)/.test(href.slice(authPrefix.length)))response=await fetchWithAuthTimeout(input,boundedInit);
+    else response=await fetchWithBoundedSessionRefresh(input,boundedInit);
+    if(controller&&gameEntryRead(href,method))response=await readEntryResponse(response,controller.signal);
+   }catch(error){
+    // PostgREST retries rejected reads except actual cancellations. Keep
+    // the AbortError here so the entry form can recover on the first deadline.
+    if(controller?.signal.aborted)throw controller.signal.reason;
+    throw new Error(userError(error));
+   }
    finally{
     if(requestTimer!==undefined)clearTimeout(requestTimer);
     signal?.removeEventListener('abort',onAbort);

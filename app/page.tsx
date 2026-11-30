@@ -17,6 +17,9 @@ function readableError(err:unknown){
  if(raw.includes('Group required'))return 'Укажите свою группу либо используйте код группы, выданный преподавателем.';
  if(raw.includes('Invalid game or invite code'))return 'Неверный код игры или код приглашения.';
  if(raw.includes('duplicate key value')||raw.includes('games_game_code_key'))return 'Игра с таким кодом уже существует. Укажите другой код игры.';
+ const transportMessage=raw.replace(/^Error:\s*/, '');
+ if(/^Сервер игровых данных не ответил за \d+ секунд\./.test(transportMessage))return transportMessage;
+ if(raw.startsWith('AbortError:'))return 'Сервер игровых данных не ответил вовремя. Повторите вход.';
  return userError(err)||'Не удалось выполнить вход.';
 }
 
@@ -81,7 +84,8 @@ export default function Home(){
   setReentryState('pending');
   void (async()=>{
    try{
-    const {data}=await supabase.auth.getSession();
+    const {data,error}=await supabase.auth.getSession();
+    if(error)throw error;
     if(!data.session?.user?.id){
      const created=await supabase.auth.signInAnonymously();
      if(created.error)throw created.error;

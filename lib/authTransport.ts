@@ -29,16 +29,37 @@ export function isAuthVerificationRequest(input:RequestInfo|URL,init?:RequestIni
  return method.toUpperCase()==='GET'&&/\/auth\/v1\/user(?:[?#]|$)/.test(href);
 }
 
-/** Abort the network request itself, preserving a caller's cancellation. */
-export async function fetchWithAuthTimeout(input:RequestInfo|URL,init?:RequestInit,transport:typeof fetch=fetch):Promise<Response>{
+/** Read only small entry responses under the same deadline as their fetch. */
+export async function readEntryResponse(response:Response,signal:AbortSignal):Promise<Response>{
+ if(!response.body)return response;
+ try{return new Response(await response.arrayBuffer(),response)}
+ catch(error){
+  // A received service restriction remains authoritative even if its body stalls.
+  if(signal.aborted&&response.status===402)return new Response('{"code":"exceeded_project_quota","message":"Payment Required"}',response);
+  if(signal.aborted&&response.status===429)return new Response('{"code":"RATE_LIMITED","message":"Too many requests"}',response);
+  throw error;
+ }
+}
+
+async function fetchWithTimeout(input:RequestInfo|URL,init:RequestInit|undefined,transport:typeof fetch,limit:number,timeoutMessage:string):Promise<Response>{
  const controller=new AbortController();
  const signals=[init?.signal,typeof input==='object'&&'signal' in input?input.signal:null].filter((value):value is AbortSignal=>!!value);
  const abort=()=>controller.abort();
  for(const signal of signals){if(signal.aborted){abort();break;}signal.addEventListener('abort',abort,{once:true});}
  let timedOut=false;
- const limit=isPasswordAuthRequest(input,init)?AUTH_PASSWORD_TIMEOUT_MS:AUTH_REQUEST_TIMEOUT_MS;
  const timer=setTimeout(()=>{timedOut=true;controller.abort()},limit);
- try{return await transport(input,{...init,signal:controller.signal})}
- catch(error){if(timedOut)throw new Error('Сервер авторизации не ответил за '+(limit/1000)+' секунд. Повторите вход.');throw error}
+ try{return await readEntryResponse(await transport(input,{...init,signal:controller.signal}),controller.signal)}
+ catch(error){if(timedOut)throw new Error(timeoutMessage);throw error}
  finally{clearTimeout(timer);for(const signal of signals)signal.removeEventListener('abort',abort);}
+}
+
+export function fetchWithAuthTimeout(input:RequestInfo|URL,init?:RequestInit,transport:typeof fetch=fetch):Promise<Response>{
+ const limit=isPasswordAuthRequest(input,init)?AUTH_PASSWORD_TIMEOUT_MS:AUTH_REQUEST_TIMEOUT_MS;
+ return fetchWithTimeout(input,init,transport,limit,'Сервер авторизации не ответил за '+(limit/1000)+' секунд. Повторите вход.');
+}
+
+const GAME_ENTRY_TIMEOUT_MS=30000;
+export function fetchWithGameEntryTimeout(input:RequestInfo|URL,init?:RequestInit,transport:typeof fetch=fetch):Promise<Response>{
+ return fetchWithTimeout(input,init,transport,GAME_ENTRY_TIMEOUT_MS,
+  'Сервер игровых данных не ответил за '+(GAME_ENTRY_TIMEOUT_MS/1000)+' секунд. Проверьте соединение и повторите вход.');
 }

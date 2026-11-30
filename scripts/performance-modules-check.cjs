@@ -3,6 +3,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const root=path.resolve(__dirname,'..');
 const compareRef=process.env.PERFORMANCE_BASELINE_REF;
 const blitzCompareRef=process.env.BLITZ_BASELINE_REF;
+const civicViewCompareRef=process.env.CIVIC_VIEW_BASELINE_REF;
 const current=file=>fs.readFileSync(path.join(root,file),'utf8');
 const baseline=(file,ref=compareRef)=>execFileSync('git',['show',ref+':'+file],{cwd:root,encoding:'utf8'});
 const transpile=source=>ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
@@ -11,8 +12,8 @@ function compile(file,old=false){const key=String(old)+file;if(!compiled.has(key
 // The abortable RPC wraps additional Promise layers; flush their microtasks
 // before advancing the synthetic clock to the next 45-second polling tick.
 const tick=async()=>{for(let i=0;i<40;i++)await Promise.resolve()};
-function realm(file,old=false,{hidden=false,issueError=false,slowIssue=false,slowMutation=false,deliveryStatus=0,connected=true}={}){
- let now=Date.parse('2026-10-25T12:00:00Z'),cursor=0,nextId=0,resolveIssue,resolveMutation;
+function realm(file,old=false,{hidden=false,issueError=false,slowIssue=false,slowMutation=false,deliveryStatus=0,connected=true,viewFailures=0,slowView=false}={}){
+ let now=Date.parse('2026-10-25T12:00:00Z'),cursor=0,nextId=0,resolveIssue,resolveMutation,resolveView;
  const hooks=[],effects=[],timers=new Map(),calls=[],listeners={window:new Map(),document:new Map()};
  const equal=(a,b)=>!!a&&!!b&&a.length===b.length&&a.every((x,i)=>Object.is(x,b[i]));
  const react={
@@ -32,10 +33,21 @@ function realm(file,old=false,{hidden=false,issueError=false,slowIssue=false,slo
   if(name==='blitz_issue_today'){if(slowIssue)await new Promise(resolve=>{resolveIssue=resolve});return{data:0,error:issueError?{code:'57014',message:'synthetic timeout'}:null}}
   if(name==='blitz_open_recent'&&deliveryStatus)return{data:null,status:deliveryStatus,error:{code:deliveryStatus===402?'QUOTA':'PGRST003',message:'synthetic server outage'}};
   if(slowMutation&&['comment_on_civic_content','react_to_civic_content','delete_civic_comment'].includes(name))await new Promise(resolve=>{resolveMutation=resolve});
+  if(name==='record_civic_view'){
+   if(slowView)await new Promise(resolve=>{resolveView=resolve});
+   if(viewFailures>0){viewFailures--;return{data:null,error:{message:'synthetic view failure'}}}
+  }
   if(name==='get_civic_discussion')return{data:{likes:0,dislikes:0,mine:0,views:1,comment_count:0,comments:[]},error:null};
   return{data:null,error:null};
   })();
-  return Object.assign(work,{abortSignal:()=>work});
+  return Object.assign(work,{abortSignal:signal=>{
+   if(name!=='record_civic_view')return work;
+   return new Promise(resolve=>{
+    const aborted=()=>resolve({data:null,error:{message:'synthetic view timeout'}});
+    signal.addEventListener('abort',aborted,{once:true});
+    void work.then(result=>{signal.removeEventListener('abort',aborted);resolve(result)});
+   });
+  }});
  },
   from(table){calls.push({name:table,at:now});const query=new Proxy({then:resolve=>Promise.resolve({data:[],error:null}).then(resolve)},{get(object,key){return key==='then'?object.then:()=>query}});return query},
   storage:{from:()=>({createSignedUrl:async(storedPath)=>{
@@ -74,7 +86,8 @@ function realm(file,old=false,{hidden=false,issueError=false,slowIssue=false,slo
   assignment(table='blitz_assignments'){window.dispatchEvent({type:sync.GAME_DATA_REFRESH_EVENT,detail:{gameId:'test-game',table}})},
   releaseIssue(){resolveIssue?.()},
   releaseMutation(){resolveMutation?.()},
-  close(){for(const h of hooks)h?.cleanup?.();assert.equal(timers.size,0,'Unmount cancels intervals');for(const map of Object.values(listeners))for(const fns of map.values())assert.equal(fns.size,0,'Unmount removes listeners')}
+  releaseView(){resolveView?.()},
+  close(expectedTimers=0){for(const h of hooks.splice(0))h?.cleanup?.();assert.equal(timers.size,expectedTimers,'Unmount cancels component timers');for(const map of Object.values(listeners))for(const fns of map.values())assert.equal(fns.size,0,'Unmount removes listeners')}
  };
 }
 const count=(r,name)=>r.calls.filter(c=>c.name===name).length;
@@ -82,7 +95,71 @@ function find(tree,predicate){if(!tree)return;if(Array.isArray(tree)){for(const 
 async function blitz(old=false){const sessions=Array.from({length:40},()=>realm('components/game/Blitz.tsx',old));for(let i=0;i<sessions.length;i++)sessions[i].render('BlitzOverlay',{gameId:'test-game',userId:'00000000-0000-4000-8000-'+String(i).padStart(12,'0'),enabled:true});await tick();for(const r of sessions)await r.advance(20*60000);const times=new Map();for(const r of sessions){const calls=r.calls.filter(c=>c.name==='blitz_open_recent');for(let i=1;i<calls.length;i++){assert(calls[i].at-calls[i-1].at<=(old?45000:225000),old?'Old delivery gap exceeded 45 seconds':'Connected Realtime safety gap exceeded 225 seconds');const bucket=Math.floor(calls[i].at/1000);times.set(bucket,(times.get(bucket)||0)+1)}}const counts={issue:sessions.reduce((n,r)=>n+count(r,'blitz_issue_today'),0),open:sessions.reduce((n,r)=>n+count(r,'blitz_open_recent'),0),peakPollingPerSecond:Math.max(...times.values())};for(const r of sessions)r.close();return counts}
 async function inbox(old=false){const sessions=Array.from({length:40},()=>realm('components/game/DocumentTools.tsx',old));for(const r of sessions)r.render('DocumentInbox',{gameId:'test-game',userId:'student',members:[],documents:[],onOpen(){}});await tick();for(let iteration=0;iteration<60;iteration++)for(const r of sessions){await r.advance(20000);r.render('DocumentInbox',{gameId:'test-game',userId:'student',members:[],documents:[],onOpen(){}});await tick()}const reads=sessions.reduce((n,r)=>n+count(r,'formal_document_deliveries'),0);for(const r of sessions)r.close();return reads}
 async function media(old=false){const sessions=Array.from({length:40},()=>realm('components/game/NewsProposals.tsx',old));const props=()=>({files:[{storage_path:'game/synthetic-file',file_name:'test.pdf',media_kind:'file'}]});for(const r of sessions)r.render('ProposalFiles',props());await tick();for(let iteration=0;iteration<60;iteration++)for(const r of sessions){await r.advance(20000);r.render('ProposalFiles',props());await tick()}const reads=sessions.reduce((n,r)=>n+count(r,'signedUrl'),0);for(const r of sessions)r.close();return reads}
+const civicFile='components/game/CivicDiscussion.tsx';
+function viewProps(user,{gameId='test-game',kind='post',readOnly=false}={}){
+ return {kind,targetId:'material-A',readOnly,g:{game:{id:gameId},me:user?{user_id:user}:null,members:[],profiles:[],teacher:false}};
+}
+async function openDiscussion(client,props){
+ client.render('default',props);
+ await tick();
+ client.render('default',props);
+ await tick();
+}
+async function civicViewRequests(old=false){
+ const clients=Array.from({length:100},()=>realm(civicFile,old));
+ for(let visit=0;visit<3;visit++){
+  await Promise.all(clients.map((client,i)=>openDiscussion(client,viewProps('student-'+i))));
+  for(const client of clients)client.close();
+ }
+ return clients.reduce((total,client)=>total+count(client,'record_civic_view'),0);
+}
+async function checkCivicViewRecovery(){
+ const pending=realm(civicFile,false,{slowView:true});
+ const student=viewProps('student-A');
+ await openDiscussion(pending,student);
+ pending.close(1);
+ await openDiscussion(pending,student);
+ assert.equal(count(pending,'record_civic_view'),1,'Reopening while a view is being recorded shares the in-flight write');
+ pending.releaseView();await tick();pending.close();
+ await openDiscussion(pending,student);
+ assert.equal(count(pending,'record_civic_view'),1,'An acknowledged write is retained after remount');
+ pending.close();
+
+ const timedOut=realm(civicFile,false,{slowView:true});
+ await openDiscussion(timedOut,student);
+ timedOut.close(1);
+ await timedOut.advance(15000);
+ assert.equal(count(timedOut,'record_civic_view'),1,'A timed-out view does not repeat automatically');
+ await openDiscussion(timedOut,student);
+ assert.equal(count(timedOut,'record_civic_view'),2,'A stale in-flight view must not suppress a later visit');
+ timedOut.releaseView();await tick();timedOut.close();
+
+ const recovered=realm(civicFile,false,{viewFailures:1});
+ await openDiscussion(recovered,student);
+ assert.equal(count(recovered,'record_civic_view'),1,'Failed background accounting must not immediately retry');
+ recovered.close();
+ await openDiscussion(recovered,student);
+ assert.equal(count(recovered,'record_civic_view'),2,'A failed write may be retried on a later visit');
+ recovered.close();
+ await openDiscussion(recovered,viewProps('student-B'));
+ recovered.close();
+ await openDiscussion(recovered,viewProps('student-B',{gameId:'test-game-B'}));
+ recovered.close();
+ await openDiscussion(recovered,viewProps('student-B',{kind:'document'}));
+ recovered.close();
+ assert.equal(count(recovered,'record_civic_view'),5,'A different member, game or material kind has independent accounting');
+ await openDiscussion(recovered,viewProps('observer',{readOnly:true}));
+ recovered.close();
+ await openDiscussion(recovered,viewProps(null));
+ recovered.close();
+ assert.equal(count(recovered,'record_civic_view'),5,'Observers and pending identities must not record views');
+}
 async function main(){
+ const viewRequestsBefore=civicViewCompareRef?await civicViewRequests(civicViewCompareRef):null;
+ const viewRequestsAfter=await civicViewRequests();
+ const civicViews={clients:100,visitsPerClient:3,before:viewRequestsBefore,after:viewRequestsAfter};
+ assert.equal(viewRequestsAfter,100,'Three opens per client should send a single unique-view write for each of 100 clients');
+ await checkCivicViewRecovery();
  const before=compareRef?{reference:compareRef,blitz:await blitz(true),inbox:await inbox(true),media:await media(true)}:null;
  const blitzBefore=blitzCompareRef?{reference:blitzCompareRef,...await blitz(blitzCompareRef)}:null;
  const after={blitz:await blitz(),inbox:await inbox(),media:await media()};
@@ -153,6 +230,6 @@ async function main(){
  for(const file of ['BudgetAmendments','DocumentTools','DocumentsView','NewsProposals','PoliticalWallView','EventCollaboration','ClassroomJournal','BlitzKnowledgeScore','CivicDiscussion']){
   const source=current('components/game/'+file+'.tsx');const sf=ts.createSourceFile(file+'.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);assert.equal(sf.parseDiagnostics.length,0,file+' syntax');assert(source.includes('useGameTableSync('),file+' uses shared invalidation');assert(!/setInterval\(/.test(source),file+' must not add an independent interval');
  }
- console.log(JSON.stringify({environment:'40 independent component-effect realms plus 100 degraded clients, 20 virtual minutes, synthetic replies; no production/Auth/HTTP load',before,blitzBefore,after,degradedOpenRequests,checks:['hidden timed questions','midnight rollover','stage opening prepares newly eligible assignments','slow request single-flight','failed backfill bounded','connected Blitz 3-minute safety poll','45-second disconnected recovery','Realtime assignment immediate delivery','unchanged attachment signing','signed URL automatic expiry renewal','hidden signed links wait for visibility','unchanged document identities','civic submission single-flight','old civic save preserves new user/target draft','read-only civic mutations blocked']},null,2));
+ console.log(JSON.stringify({environment:'Independent component-effect realms and virtual time, synthetic replies; no production/Auth/HTTP load',before,blitzBefore,after,degradedOpenRequests,civicViews,checks:['hidden timed questions','midnight rollover','stage opening prepares newly eligible assignments','slow request single-flight','failed backfill bounded','connected Blitz 3-minute safety poll','45-second disconnected recovery','Realtime assignment immediate delivery','unchanged attachment signing','signed URL automatic expiry renewal','hidden signed links wait for visibility','unchanged document identities','civic submission single-flight','old civic save preserves new user/target draft','read-only civic mutations blocked','civic view isolation, retry and remount']},null,2));
 }
 main().catch(error=>{console.error(error);process.exitCode=1});
