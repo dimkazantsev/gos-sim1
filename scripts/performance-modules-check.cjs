@@ -65,9 +65,9 @@ function realm(file,old=false,{hidden=false,issueError=false,slowIssue=false,slo
   if(name==='react-dom')return{createPortal:value=>value};
   if(name==='@/lib/supabase')return{supabase};
   if(name==='@/lib/userError')return{userError:e=>e?.message||String(e)};
-  if(name==='./blitzRequest'){
+  if(name==='./blitzRequest'||name==='./coalesceInFlight'){
    const child={exports:{}};
-   vm.runInContext('(function(module,exports){'+compile('components/game/blitzRequest.ts')+'})',context)(child,child.exports);
+   vm.runInContext('(function(module,exports){'+compile('components/game/'+name.slice(2)+'.ts')+'})',context)(child,child.exports);
    return child.exports;
   }
   if(name==='./useGameTableSync')return sync;

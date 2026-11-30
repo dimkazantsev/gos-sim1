@@ -5,19 +5,27 @@ const vm=require('node:vm');
 const ts=require('typescript');
 const source=fs.readFileSync('components/game/blitzRequest.ts','utf8');
 const component=fs.readFileSync('components/game/Blitz.tsx','utf8');
-const sandboxModule={exports:{}};
-const js=ts.transpileModule(source,{fileName:'blitzRequest.ts',compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-vm.runInNewContext('(function(module,exports){'+js+'})',{AbortController,setTimeout,clearTimeout,Promise,Error})(sandboxModule,sandboxModule.exports);
-const {blitzBoundedRequest,BLITZ_RPC_TIMEOUT_MS}=sandboxModule.exports;
+const gameClient=fs.readFileSync('components/GameClient.tsx','utf8');
+const compilerOptions={module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX};
+function fixtureModule(code,modules={},globals={}){
+ const exports={};
+ const js=ts.transpileModule(code,{compilerOptions}).outputText;
+ vm.runInNewContext(js,{exports,require:name=>modules[name],AbortController,setTimeout,clearTimeout,Promise,Error,...globals});
+ return exports;
+}
+const coalesceInFlight=fixtureModule(fs.readFileSync('components/game/coalesceInFlight.ts','utf8'));
+const requestModule=(supabase={})=>fixtureModule(source,{'@/lib/supabase':{supabase},'./coalesceInFlight':coalesceInFlight});
+const {blitzBoundedRequest,BLITZ_RPC_TIMEOUT_MS}=requestModule();
 assert.equal(BLITZ_RPC_TIMEOUT_MS,10000);
 assert(component.includes("BLITZ_RECEIVE_GRACE_MS=2000")&&component.includes("BLITZ_CHOICE_WINDOW_MS=20_000"),'The 20+2-second server contract must remain unchanged');
 assert(component.includes('BLITZ_UNCONFIRMED')&&component.includes('Проверить результат в истории'),'An ambiguous server failure must not be presented as a wrong answer');
 assert(component.includes("blitz_archive_filtered")&&component.includes('finally{if(token===request.current)setLoading(false)}'),'Archive must stop displaying indefinite loading');
-assert.equal(component.split('blitzBoundedRequest(').length-1,7,'All seven Blitz RPC paths are bounded');
+assert.equal(component.split('blitzBoundedRequest(').length-1,6,'All six direct Blitz RPC paths are bounded');
+assert(source.includes("blitzBoundedRequest(signal=>supabase.rpc('blitz_inbox_counts'"),'The shared archive and badge count also has a deadline');
 assert(!component.includes('await supabase.rpc('),'No unbounded Blitz RPC left');
 
 function archiveHarness(){
- const rootHooks=[],effects=[],calls=[],counters=[];
+ const rootHooks=[],effects=[],calls=[],counters=[],badge=[];
  let hooks=rootHooks,cursor=0,child=null;
  const unchanged=(entry,deps)=>entry&&entry.deps.length===deps.length&&entry.deps.every((value,index)=>Object.is(value,deps[index]));
  const react={
@@ -42,7 +50,8 @@ function archiveHarness(){
  const rpc=(name,args)=>{
   calls.push({name,args});
   if(name==='blitz_inbox_counts'){
-   return {abortSignal:()=>new Promise(resolve=>counters.push(resolve))};
+   const count=new Promise(resolve=>counters.push(resolve));
+   return Object.assign(count,{abortSignal:()=>count});
   }
   assert.equal(name,'blitz_archive_filtered');
   const answered=args.p_state==='answered';
@@ -53,15 +62,43 @@ function archiveHarness(){
   return {abortSignal:()=>Promise.resolve({data:[row],error:null})};
  };
  const jsx=(type,props,key)=>({type,props,key});
+ const requests=requestModule({rpc});
  const modules={react,'react/jsx-runtime':{jsx,jsxs:jsx,Fragment:'fragment'},'react-dom':{createPortal:child=>child},
-  'lucide-react':{X:'close-icon',RefreshCw:'refresh-icon'},'./blitzRequest':{blitzBoundedRequest},
+  'lucide-react':{X:'close-icon',RefreshCw:'refresh-icon'},'./blitzRequest':requests,
   '@/lib/supabase':{supabase:{rpc}},'../ui/useDialog':{useDialog:()=>null}};
  const exports={};
  const browser=new EventTarget();
  Object.assign(browser,{setInterval:()=>1,clearInterval:()=>{}});
- const compiled=ts.transpileModule(component,{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,target:ts.ScriptTarget.ES2022}}).outputText;
+ const compiled=ts.transpileModule(component,{compilerOptions}).outputText;
  vm.runInNewContext(compiled,{exports,require:name=>modules[name],window:browser,document:{body:{},visibilityState:'visible'},Event});
- return {counters,calls,render(overrides={}){
+ const badgeMarker="['blitz_assignments'],";
+ const badgeAt=gameClient.indexOf(badgeMarker);
+ const badgeEnd=gameClient.indexOf('},counterScope,undefined,750,60000,firstBlitzBadgeDelay)',badgeAt);
+ assert(badgeAt>=0&&badgeEnd>badgeAt,'GameClient Blitz badge callback must be present');
+ const runBadge=new Function('game','me','previewMode','counterScope','counterScopeRef','supabase','setPendingBlitz','fetchBlitzInboxCounts',
+  'return ('+gameClient.slice(badgeAt+badgeMarker.length,badgeEnd+1)+')();');
+ const changeMarker=gameClient.indexOf("const changed=()=>notifyGameDataRefresh(game.id,'blitz_assignments');");
+ const effectAt=gameClient.lastIndexOf('useEffect(',changeMarker);
+ const effectEnd=gameClient.indexOf('},[game?.id,me?.user_id,previewMode,me?.kind]);',changeMarker);
+ assert(changeMarker>0&&effectAt>0&&effectEnd>changeMarker,'GameClient Blitz change listener must be present');
+ const {subscribe}=fixtureModule(
+  'export function subscribe(game,me,previewMode,window,notifyGameDataRefresh,GAME_DATA_REFRESH_EVENT,invalidateBlitzInboxCounts){return ('+
+  gameClient.slice(effectAt+'useEffect('.length,effectEnd+1)+')()}');
+ const {notifyGameDataRefresh,GAME_DATA_REFRESH_EVENT}=fixtureModule(
+  fs.readFileSync('components/game/useGameTableSync.ts','utf8'),{react},{window:browser,CustomEvent});
+ return {counters,calls,badge,
+  attachBadge(gameId='test-game',userId='student-1'){
+   return subscribe({id:gameId},{kind:'student',user_id:userId},false,browser,notifyGameDataRefresh,
+    GAME_DATA_REFRESH_EVENT,requests.invalidateBlitzInboxCounts);
+  },
+  localChange(){browser.dispatchEvent(new Event('blitz:updated'))},
+  remoteChange(gameId,table='blitz_assignments'){notifyGameDataRefresh(gameId,table)},
+  refreshBadge(gameId='test-game',userId='student-1'){
+   const scope=gameId+':'+userId;
+   return runBadge({id:gameId},{kind:'student',user_id:userId},false,scope,{current:scope},{rpc},
+    count=>badge.push(count),requests.fetchBlitzInboxCounts);
+  },
+  render(overrides={}){
   hooks=rootHooks;
   cursor=0;
   let tree=exports.BlitzArchive({gameId:'test-game',userId:'student-1',open:true,onClose(){},...overrides});
@@ -91,6 +128,128 @@ const flushArchive=()=>new Promise(resolve=>setImmediate(resolve));
 const inboxCounts={data:{pending:1,scheduled:0,answered:1},error:null};
 const answeredTab=tree=>findElement(tree,element=>element.props?.role==='tab'&&element.props['aria-selected']===false);
 const article=tree=>findElement(tree,element=>element.type==='article');
+const countListReads=harness=>harness.calls.filter(call=>call.name==='blitz_archive_filtered').length;
+function renderedInboxCount(harness){
+ const selected=findElement(harness.render(),element=>element.props?.role==='tab'&&element.props['aria-selected']===true);
+ return selected.props.children[1].props.children[0];
+}
+async function checkSharedCounter(){
+ const shared=archiveHarness();
+ shared.render();
+ const badge=shared.refreshBadge();
+ await flushArchive();
+ const overlapping=shared.counters.length;
+ assert(shared.calls.every(call=>call.name==='blitz_inbox_counts'),'The history waits for the counter');
+ for(const settle of shared.counters)settle(inboxCounts);
+ await badge;
+ await flushArchive();
+ assert.equal(overlapping,1,'Badge and archive share one count request');
+ assert.deepEqual(shared.badge,[1]);
+ assert(article(shared.render()),'The archive loads its list after the shared counter');
+ const failed=shared.refreshBadge();
+ await flushArchive();
+ assert.equal(shared.counters.length,2,'A completed count is never cached');
+ shared.counters[1]({data:null,error:{code:'57014',message:'synthetic failure'}});
+ await failed;
+ assert.deepEqual(shared.badge,[1],'A failure keeps the last visible badge');
+ const recovered=shared.refreshBadge();
+ await flushArchive();
+ assert.equal(shared.counters.length,3,'A fresh request can run after failure');
+ shared.counters[2]({data:{pending:3,scheduled:0,answered:0},error:null});
+ await recovered;
+ assert.deepEqual(shared.badge,[1,3]);
+
+ const scoped=archiveHarness();
+ scoped.render();
+ const otherGame=scoped.refreshBadge('other-game'),otherUser=scoped.refreshBadge('test-game','student-2');
+ await flushArchive();
+ assert.deepEqual(scoped.calls.map(call=>call.args.p_game).sort(),['other-game','test-game','test-game'],'Do not share counts across games or users');
+ for(const settle of scoped.counters)settle(inboxCounts);
+ await Promise.all([otherGame,otherUser]);
+ await flushArchive();
+ console.log('PASS Blitz badge and archive: one shared count request and one history request, fresh reads after success or failure, scope isolation');
+}
+
+async function checkChangedCounter(){
+ const noPending={data:{pending:0,scheduled:0,answered:2},error:null};
+ for(const badgeFirst of [false,true]){
+  const changed=archiveHarness();
+  if(badgeFirst)changed.attachBadge();
+  changed.render();
+  if(!badgeFirst)changed.attachBadge();
+  await flushArchive();
+  const old=changed.refreshBadge();
+  changed.localChange();
+  await flushArchive();
+  const fresh=changed.refreshBadge();
+  await flushArchive();
+  assert.equal(changed.counters.length,2,'One change starts one new shared count');
+  if(badgeFirst){
+   changed.counters[0](inboxCounts);
+   await old;
+   await flushArchive();
+   assert.equal(countListReads(changed),0,'The old refresh may not load history');
+   const duringRefresh=changed.refreshBadge();
+   await flushArchive();
+   assert.equal(changed.counters.length,2,'Old completion does not drop the new pending count');
+   changed.counters[1](noPending);
+   await Promise.all([fresh,duringRefresh]);
+  }else{
+   changed.counters[1](noPending);
+   await fresh;
+   changed.counters[0](inboxCounts);
+   await old;
+  }
+  await flushArchive();
+  assert.deepEqual(changed.badge,badgeFirst?[0,0]:[0],'A late snapshot may not update the badge');
+  assert.equal(renderedInboxCount(changed),0,'A late snapshot may not update the archive');
+  assert.equal(countListReads(changed),1,'Only the current archive refresh loads the history');
+ }
+ console.log('PASS Blitz local invalidation: one fresh shared count, stale completions ignored in both listener orders');
+}
+
+async function checkRealtimeArchiveCounter(){
+ const overlap=archiveHarness();
+ overlap.attachBadge();
+ overlap.render();
+ await flushArchive();
+ overlap.remoteChange('other-game');
+ overlap.remoteChange('test-game','game_votes');
+ const originalBadge=overlap.refreshBadge();
+ await flushArchive();
+ assert.equal(overlap.counters.length,1,'Irrelevant realtime events keep the in-flight count');
+ overlap.remoteChange('test-game');
+ const badge=overlap.refreshBadge();
+ await flushArchive();
+ assert.equal(overlap.counters.length,2);
+ overlap.counters[0](inboxCounts);
+ await originalBadge;
+ await flushArchive();
+ overlap.counters[1](inboxCounts);
+ await badge;
+ await flushArchive();
+ assert.deepEqual(overlap.badge,[1]);
+ assert.equal(renderedInboxCount(overlap),1,'Realtime refresh must leave the open archive on the same count as the badge');
+ assert.equal(overlap.counters.length,2,'The archive reuses the newer in-flight count');
+ assert.equal(countListReads(overlap),1);
+
+ const quota=archiveHarness();
+ quota.attachBadge();quota.render();await flushArchive();
+ quota.remoteChange('test-game');
+ quota.counters[0]({data:null,status:402,error:{code:'QUOTA',message:'synthetic quota stop'}});
+ await flushArchive();
+ assert.equal(quota.counters.length,1,'A quota error never launches a replacement count');
+
+ const bounded=archiveHarness();
+ bounded.attachBadge();bounded.render();await flushArchive();
+ bounded.remoteChange('test-game');bounded.counters[0](inboxCounts);await flushArchive();
+ assert.equal(bounded.counters.length,2,'An invalidated archive count may reattach once');
+ bounded.remoteChange('test-game');bounded.counters[1](inboxCounts);await flushArchive();
+ assert.equal(bounded.counters.length,2,'A second invalidation cannot form a retry chain');
+ assert.equal(countListReads(bounded),1);
+ console.log('PASS Blitz Realtime archive counter: same count as badge, two requests for one invalidation, quota and retries bounded');
+}
+
 async function checkArchiveRequests(){
  const switching=archiveHarness();
  const initial=switching.render();
@@ -176,6 +335,9 @@ async function run(){
  await assert.rejects(blitzBoundedRequest(()=>{started++;return late},8),/Сервер блиц-вопросов|abort/i);
  assert.equal(started,2,'The late response must not cause another submission');
  assert.equal((await late).data,'late acceptance','A committed server response may arrive after the local deadline');
+ await checkSharedCounter();
+ await checkChangedCounter();
+ await checkRealtimeArchiveCounter();
  await checkArchiveRequests();
  console.log('PASS: bounded Blitz request, transport abort, no replay, ambiguous acceptance, archive recovery and intact scoring contract');
 }
