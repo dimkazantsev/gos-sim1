@@ -9,7 +9,7 @@ const root=path.resolve(__dirname,'..');
 const helper=fs.readFileSync(path.join(root,'components/game/signDocumentAssetBatch.ts'),'utf8');
 const core=fs.readFileSync(path.join(root,'components/game/useRepublicGame.ts'),'utf8');
 assert(core.includes("import {signDocumentAssetBatch} from './signDocumentAssetBatch'"));
-assert.equal((core.match(/void signedDocumentLinks\(rows/g)||[]).length,2,'Only party and formal registry use the batch helper');
+assert.equal((core.match(/void signedDocumentLinks\(rows/g)||[]).length,2,'Party and formal registry use the batch helper');
 assert(core.includes("signOne:path=>signedAssetUrl('game-assets',path)"),'Single-file RLS fallback remains in production');
 const js=ts.transpileModule(helper,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const vmModule={exports:{}};
@@ -34,6 +34,8 @@ function fixture(opts={}){
   requests.push({bucket,paths:[...paths]});
   if(opts.wait)await opts.wait();
   active--;
+  if(opts.quota==='response')return {data:null,error:{statusCode:'402'}};
+  if(opts.quota==='throw')throw Object.assign(Error('Storage quota stopped access'),{status:402});
   if(opts.throwBatch)throw Error('Storage batch unavailable');
   const data=paths.map(p=>({path:p,signedUrl:'batch:'+bucket+'/'+p,error:null})).reverse();
   if(opts.denied?.length){
@@ -100,6 +102,13 @@ function fixture(opts={}){
  const staleLinks=await job;
  assert(staleLinks.every(x=>x.url===null),'Changing user/game must invalidate pending URLs');
  assert.equal(stale.stored.length,0,'No old-user signed links may enter the next session cache');
+ for(const quota of ['response','throw']){
+  const restricted=fixture({quota});
+  const blockedLinks=await sign(docs,restricted.options);
+  assert.equal(restricted.requests.length,1,'HTTP 402 stops the remaining chunks');
+  assert.equal(restricted.singles.length,0,'HTTP 402 never triggers per-file fallback');
+  assert(blockedLinks.every(link=>link.url===null));
+ }
  console.log('PASS batch document signing: 100 files -> 5 Storage batch requests; cache refresh -> 0.');
  console.log('PASS RLS fallback, distinct buckets, response-order independence, wrong-path rejection, and changed-session invalidation.');
  console.log('Mocked Storage transport only; this is NOT a 100-JWT or real Supabase load test.');

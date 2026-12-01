@@ -25,7 +25,8 @@ assert.equal(assetFailureBackoffMs({code:'DatabaseTimeout'}),60000);
 assert.equal(assetFailureBackoffMs(null),60000);
 const core=fs.readFileSync('components/game/useRepublicGame.ts','utf8');
 compiled('components/game/useRepublicGame.ts');
-assert(core.includes('assetSignatures.current.set(key,{expiresAt:Date.now()+assetFailureBackoffMs(error),promise})'));
+assert(core.includes('rememberAssetSignature(key,Date.now()+assetFailureBackoffMs(failure),promise)'),
+ 'Storage failures must keep the same session-scoped retry delay');
 assert(!core.includes('if(!url&&assetSignatures.current.get(key)?.promise===promise)assetSignatures.current.delete(key)'));
 async function main(){
  let now=1000000,requests=0;

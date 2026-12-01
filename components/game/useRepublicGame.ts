@@ -259,6 +259,36 @@ export function useRepublicGame(gameId:string){
  }
  const assetSignatures=useRef(new Map<string,{expiresAt:number;promise:Promise<string|null>}>());
  const assetSignQueue=useRef({active:0,waiting:[] as Array<()=>void>});
+ const assetQuotaRetryAt=useRef(0);
+ const profileAvatarRead=useRef<ReturnType<typeof signedDocumentLinks>|null>(null);
+ function rememberAssetQuota(error:unknown,epoch:number){
+  const response=error as {status?:number|string;statusCode?:number|string}|null;
+  if(epoch===readEpoch.current&&String(response?.status??response?.statusCode)==='402'){
+   assetQuotaRetryAt.current=Date.now()+assetFailureBackoffMs(null);
+  }
+ }
+ function queueAssetRequest<T>(request:()=>Promise<T>):Promise<T>{
+  const queue=assetSignQueue.current;
+  return new Promise<T>((resolve,reject)=>{
+   const start=()=>{
+    queue.active++;
+    void Promise.resolve().then(request).then(resolve,reject).finally(()=>{
+     queue.active--;
+     queue.waiting.shift()?.();
+    });
+   };
+   if(queue.active<4)start();
+   else queue.waiting.push(start);
+  });
+ }
+ function rememberAssetSignature(key:string,expiresAt:number,promise:Promise<string|null>){
+  const cache=assetSignatures.current;
+  if(!cache.has(key)&&cache.size>=600){
+   const oldest=cache.keys().next().value;
+   if(oldest)cache.delete(oldest);
+  }
+  cache.set(key,{expiresAt,promise});
+ }
  function signedAssetUrl(bucket:'game-assets'|'game-media',path:string,force=false):Promise<string|null>{
   if(!path)return Promise.resolve(null);
   const storage=resolveStoredAsset(bucket,path);
@@ -266,39 +296,27 @@ export function useRepublicGame(gameId:string){
   const old=assetSignatures.current.get(key);
   if(!force&&old&&old.expiresAt>now)return old.promise;
   // Links and in-flight requests are shared only inside the current authorised game session.
-  if(assetSignatures.current.size>=600){
-   const first=assetSignatures.current.keys().next().value;
-   if(first)assetSignatures.current.delete(first);
-  }
   const epoch=readEpoch.current;
-  const promise=new Promise<string|null>(resolve=>{
-   const run=()=>{
-    assetSignQueue.current.active++;
-    const finish=(url:string|null)=>{
-     assetSignQueue.current.active--;
-     assetSignQueue.current.waiting.shift()?.();
-     resolve(url);
-    };
-    if(epoch!==readEpoch.current||!alive.current){finish(null);return}
-    void supabase.storage.from(storage.bucket).createSignedUrl(storage.path,3600).then(({data,error})=>{
-     const url=error?null:data?.signedUrl||null;
-     // On NoSuchKey, the same immutable path will not magically appear on
-     // every profile refresh. Cache the negative result inside this session.
-     if(!url&&assetSignatures.current.get(key)?.promise===promise){
-      assetSignatures.current.set(key,{expiresAt:Date.now()+assetFailureBackoffMs(error),promise});
-     }
-     finish(url);
-    }).catch(error=>{
-     if(assetSignatures.current.get(key)?.promise===promise){
-      assetSignatures.current.set(key,{expiresAt:Date.now()+assetFailureBackoffMs(error),promise});
-     }
-     finish(null);
-    });
-   };
-   if(assetSignQueue.current.active<4)run();
-   else assetSignQueue.current.waiting.push(run);
+  const promise:Promise<string|null>=queueAssetRequest(async()=>{
+   if(epoch!==readEpoch.current||!alive.current)return null;
+   if(Date.now()<assetQuotaRetryAt.current){
+    if(assetSignatures.current.get(key)?.promise===promise)rememberAssetSignature(key,assetQuotaRetryAt.current,promise);
+    return null;
+   }
+   let failure:unknown,url:string|null=null;
+   try{
+    const result=await supabase.storage.from(storage.bucket).createSignedUrl(storage.path,3600);
+    failure=result.error;
+    if(!failure)url=result.data?.signedUrl||null;
+   }catch(error){failure=error;}
+   rememberAssetQuota(failure,epoch);
+   // Cache missing immutable paths inside this session to avoid repeat signing.
+   if(!url&&assetSignatures.current.get(key)?.promise===promise){
+    rememberAssetSignature(key,Date.now()+assetFailureBackoffMs(failure),promise);
+   }
+   return url;
   });
-  assetSignatures.current.set(key,{expiresAt:now+45*60*1000,promise});
+  rememberAssetSignature(key,now+45*60*1000,promise);
   return promise;
  }
  function signedDocumentLinks(rows:readonly {id:string;path:string}[]){
@@ -311,15 +329,24 @@ export function useRepublicGame(gameId:string){
     return value&&value.expiresAt>Date.now()?value.promise:undefined;
    },
    store:(key,url)=>{
-    if(valid())assetSignatures.current.set(key,{expiresAt:Date.now()+45*60*1000,promise:Promise.resolve(url)});
+    if(valid())rememberAssetSignature(key,Date.now()+45*60*1000,Promise.resolve(url));
    },
    signOne:path=>signedAssetUrl('game-assets',path),
-   signMany:async(bucket,paths)=>{
+   signMany:(bucket,paths)=>queueAssetRequest(async()=>{
+    if(!valid())return {data:null,error:null};
+    if(Date.now()<assetQuotaRetryAt.current)return {data:null,error:{status:402}};
     const client=supabase.storage.from(bucket);
     // Retain legacy single signing for test transports without this API.
     if(typeof client.createSignedUrls!=='function')return {data:null,error:new Error('Batch signing unavailable')};
-    return client.createSignedUrls(paths,3600);
-   }
+    try{
+     const result=await client.createSignedUrls(paths,3600);
+     rememberAssetQuota(result.error,epoch);
+     return result;
+    }catch(error){
+     rememberAssetQuota(error,epoch);
+     throw error;
+    }
+   })
   });
  }
  async function kickTelegramDispatch(){
@@ -402,7 +429,8 @@ export function useRepublicGame(gameId:string){
   changedPartyIds.current.clear();partyDeltaNeedsFull.current=false;partyDeltaVersion.current=0;
   if(readReceipt.current.timer!==null)clearTimeout(readReceipt.current.timer);
   readReceipt.current={scope:'',timer:null,running:false,queued:false,lastAt:0};
-  assetSignatures.current.clear();lastCoreSuccessAt.current=0;lastFullPresentationAt.current=0;passiveSyncAt.current.clear();
+  assetSignatures.current.clear();assetQuotaRetryAt.current=0;profileAvatarRead.current=null;
+  lastCoreSuccessAt.current=0;lastFullPresentationAt.current=0;passiveSyncAt.current.clear();
   coldEntry.current={scope:'',loaded:new Set(),running:new Map()};
   officeReadState.current={scope:'',lastSuccessAt:0,lastAttemptAt:0,inflight:null};
   invalidatePartyRows();
@@ -2078,19 +2106,25 @@ export function useRepublicGame(gameId:string){
     // including objects forbidden by Storage RLS (45 errors in one class hour).
     // Never sign signatures here, even for teachers. The owner can explicitly
     // preview their own image; official documents use immutable signing records.
-    // Keep avatars loaded as before so student, teacher and guest layouts stay intact.
-    void Promise.all(rows.filter(row=>row.avatar_path).map(async row=>({
-     id:row.user_id,avatarPath:row.avatar_path,
-     avatar:await signedAssetUrl('game-assets',row.avatar_path!).catch(()=>null)
-    }))).then(links=>{
+    const avatars=rows.flatMap(row=>row.avatar_path?[{id:row.user_id,path:row.avatar_path}]:[]);
+    if(!avatars.length)return true;
+    // Read cached links after the previous avatar batch so overlapping rosters
+    // share the unchanged paths even when a different participant updates a photo.
+    const sign=()=>readCurrent(ticket,'profiles')?signedDocumentLinks(avatars):Promise.resolve([]);
+    const previous=profileAvatarRead.current;
+    const request=previous?previous.then(sign,sign):sign();
+    profileAvatarRead.current=request;
+    void request.then(links=>{
      if(!readCurrent(ticket,'profiles'))return;
      const urls=new Map(links.map(link=>[link.id,link]));
      setProfiles(previous=>previous.map(row=>{
       const link=urls.get(row.user_id);
-      return link&&link.avatarPath===row.avatar_path?
-       {...row,avatar_url:link.avatar||row.avatar_url||null}:row;
+      return link&&link.path===row.avatar_path?
+       {...row,avatar_url:link.url||row.avatar_url||null}:row;
      }));
-    }).catch(()=>{});
+    }).catch(()=>{}).finally(()=>{
+     if(profileAvatarRead.current===request)profileAvatarRead.current=null;
+    });
    }
    return !error;
    });
