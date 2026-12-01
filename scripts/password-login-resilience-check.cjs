@@ -124,10 +124,20 @@ function networkFixture(stalled,{teacher=false,partial=false,partialStatus=200}=
   case 'GET /auth/v1/user':return json(authUser(false));
   case 'POST /auth/v1/logout':return new Response(null,{status:204});
   case 'GET /rest/v1/teacher_profiles':return json(teacher?[{last_game_id:null,user_id:personalId}]:[]);
-  case 'PATCH /rest/v1/teacher_profiles':return new Response(null,{status:204});
+  case 'PATCH /rest/v1/teacher_profiles':{
+   const response=new Response(null,{status:204});
+   Object.defineProperty(response,'body',{value:new ReadableStream({start(c){c.close()}})});
+   return response;
+  }
   case 'GET /rest/v1/game_members':return json([{game_id:gameId,kind:'student'}]);
   case 'POST /rest/v1/rpc/list_my_teacher_games':return json({games:[{id:gameId,status:'open'}]});
-  case 'POST /rest/v1/rpc/ensure_my_game_access':return json(null);
+  case 'POST /rest/v1/rpc/ensure_my_game_access':{
+   // Chromium/Firefox may report a non-null stream for a network 204.
+   // Node's Response(null) alone would hide this browser regression.
+   const response=new Response(null,{status:204});
+   Object.defineProperty(response,'body',{value:new ReadableStream({start(c){c.close()}})});
+   return response;
+  }
   case 'POST /rest/v1/rpc/join_game_as_role':return json(gameId);
   default:throw Error('Unexpected fixture route '+key);
   }
