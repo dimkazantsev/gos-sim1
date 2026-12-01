@@ -21,11 +21,21 @@ function deferred(){let resolve;const promise=new Promise(done=>resolve=done);re
 
 function harness({effects=false,compiledCode=code}={}){
  const slots=[],pendingEffects=[],channels=[],timers=new Map(),listeners=new Map(),counts=new Map(),holds=new Map(),failures=new Set(),failureCodes=new Map(),failureStatuses=new Map();
- let roomLeaveHold=null;
+ let roomLeaveHold=null,assetHold=null,quotaAssetPath=null;
  let cursor=0,dirty=false,revision=1,user='teacher-a',memberKind='teacher',gameId='game-a',authCallback,authError=null,clock=0,requests=0,disposed=false,recorders=0,stoppedTracks=0,withBallots=false,assetPaths=false,signed=0,activeSigns=0,peakSigns=0,batchCalls=0;
  let realtimeConnected=false;
  let virtualNow=Date.parse('2026-10-26T00:00:00Z'),responseBytes=0,aborted=0,ignoreAbort=false,failFuturePresenceTrack=false;
- const started=new Map(),notices=[],docListeners=new Map(),fixtures=new Map(),queryLog=[],rpcFailures=new Map();
+ const started=new Map(),notices=[],docListeners=new Map(),fixtures=new Map(),queryLog=[],rpcFailures=new Map(),assetRequests=[];
+ const assetUrl=objectPath=>objectPath.includes('/avatars/perf-')
+  ?'https://example.invalid/'+objectPath:'https://example.invalid/media';
+ async function recordAssetRequest(bucket,paths,batch){
+  assetRequests.push({bucket,paths:[...paths],batch});
+  signed+=paths.length;
+  activeSigns++;
+  peakSigns=Math.max(peakSigns,activeSigns);
+  await (assetHold?.promise||tick());
+  activeSigns--;
+ }
  class ClockDate extends Date{constructor(...args){super(...(args.length?args:[virtualNow]));}static now(){return virtualNow;}}
  const permission=deferred(),mediaSend=deferred();
  class Recorder{constructor(){recorders++;this.state='inactive';}static isTypeSupported(){return false;}start(){this.state='recording';}stop(){this.state='inactive';this.onstop?.();}}
@@ -229,7 +239,18 @@ function harness({effects=false,compiledCode=code}={}){
    }
    return{data:name==='has_seen_my_intro'?true:name==='get_my_chat_overview'?(fixtures.get('chat_overview')||[{channel_id:'channel-a',unread_count:0}]):[],error:null};
   },
-  storage:{from:()=>({createSignedUrl:async()=>{signed++;activeSigns++;peakSigns=Math.max(peakSigns,activeSigns);await tick();activeSigns--;return{data:{signedUrl:'https://example.invalid/media'},error:null}},createSignedUrls:async paths=>{batchCalls++;signed+=paths.length;activeSigns++;peakSigns=Math.max(peakSigns,activeSigns);await tick();activeSigns--;return{data:paths.map(path=>({path,signedUrl:'https://example.invalid/media',error:null})),error:null}}})}
+  storage:{from:(bucket)=>({
+   async createSignedUrl(path){
+    await recordAssetRequest(bucket,[path],false);
+    if(path===quotaAssetPath)return {data:null,error:{statusCode:'402',message:'Synthetic storage quota'}};
+    return {data:{signedUrl:assetUrl(path)},error:null};
+   },
+   async createSignedUrls(paths){
+    batchCalls++;
+    await recordAssetRequest(bucket,paths,true);
+    return {data:paths.map(path=>({path,signedUrl:assetUrl(path),error:null})).reverse(),error:null};
+   }
+  })}
  };
  const win={addEventListener:(key,fn)=>listeners.set(key,fn),removeEventListener:(key,fn)=>{if(listeners.get(key)===fn)listeners.delete(key);},localStorage:{getItem:()=>null,setItem:()=>{}}};
  const doc={visibilityState:'visible',addEventListener:(name,fn)=>{const values=docListeners.get(name)||new Set();values.add(fn);docListeners.set(name,values);},removeEventListener:(name,fn)=>docListeners.get(name)?.delete(fn)};
@@ -284,6 +305,10 @@ function harness({effects=false,compiledCode=code}={}){
   rpcCount:name=>started.get('rpc:'+name)||0,writeCount:table=>started.get('write:'+table)||0,failRpc:(name,code)=>code===null?rpcFailures.delete(name):rpcFailures.set(name,code),
   enableBallots(){withBallots=true;},readCount:table=>counts.get(table)||0,
   setRevision:value=>{revision=value;},setUser:value=>{user=value;},setMemberKind:value=>{memberKind=value;},setAssetPaths:value=>{assetPaths=value;},assetStats:()=>({signed,peakSigns,batchCalls}),
+  assetRequests:()=>[...assetRequests],
+  holdAssetRequests(){assetHold=deferred()},
+  setQuotaAssetPath(path){quotaAssetPath=path},
+  releaseAssetRequests(){const pending=assetHold;assetHold=null;pending?.resolve()},
   failTable(table,code,status){failures.add(table);failureCodes.set(table,code);failureStatuses.set(table,status);},
   restoreTable(table){failures.delete(table);failureCodes.delete(table);failureStatuses.delete(table);},setAuthError:value=>{authError=value;},
   hold(table,number=(counts.get(table)||0)+1){const pending=deferred();holds.set(table+':'+number,pending);return pending;},
@@ -374,6 +399,97 @@ async function main(){
   await h.render().refresh();await h.settle();
   assert.equal(h.assetStats().signed,first.signed,'Unchanged Storage paths must reuse session-scoped signed URLs');
   h.dispose();
+ });
+ await check('100 profile avatars sign in five requests without loading private signatures',async()=>{
+  const h=harness({effects:true});
+  const profiles=Array.from({length:100},(_,i)=>({
+   game_id:'game-a',user_id:'student-'+i,avatar_path:'game-a/avatars/perf-'+i+'.webp',
+   signature_path:'game-a/signatures/perf-'+i+'.png'
+  }));
+  try{
+   h.fixture('game_profiles',profiles);
+   await h.settle();
+   h.render().setActiveView('profile');
+   await h.settle();
+   for(let i=0;i<32;i++)await tick();
+   const links=h.render().profiles;
+   assert.equal(links.length,100);
+   assert(links.every(row=>row.avatar_url==='https://example.invalid/'+row.avatar_path));
+   const requests=h.assetRequests();
+   assert(requests.every(request=>request.bucket==='game-assets'&&request.paths.every(path=>path.includes('/avatars/'))),
+    'The profile view only signs avatars, never private personal signatures');
+   assert.equal(requests.length,5,'100 visible avatars should make five Storage requests, not '+requests.length);
+   assert(requests.every(request=>request.batch&&request.paths.length===20));
+   await h.render().refresh();
+   await h.settle();
+   assert.equal(h.assetRequests().length,5,'Refresh reuses the same authorised avatar links');
+   console.log('PASS: 100 profile avatars -> 5 Storage calls, cached refresh -> 0, private signatures -> 0.');
+  }finally{h.dispose();}
+ });
+ await check('Avatar batches share signing slots and reuse overlapping roster paths',async()=>{
+  const h=harness({effects:true});
+  const profiles=Array.from({length:3},(_,i)=>({
+   game_id:'game-a',user_id:'student-'+i,bio:'bio-'+i,avatar_path:'game-a/avatars/perf-'+i+'.webp'
+  }));
+  try{
+   h.fixture('political_posts',[{id:'post-1',game_id:'game-a',title:'Публикация'}]);
+   h.fixture('political_post_media',Array.from({length:4},(_,i)=>({
+    id:'wall-'+i,game_id:'game-a',post_id:'post-1',storage_path:'game-a/news/wall-'+i+'.png',media_kind:'image'
+   })));
+   h.fixture('game_profiles',profiles);
+   await h.settle();
+   h.render().setActiveView('actions');
+   await h.settle();
+   h.holdAssetRequests();
+   const wallImages=Array.from({length:4},(_,i)=>h.render().loadPoliticalMediaUrl('wall-'+i));
+   await tick();
+   assert.equal(h.assetRequests().length,4,'Four article images occupy the normal signing slots');
+   h.render().setActiveView('profile');
+   await h.settle();
+   assert.equal(h.render().profiles.find(row=>row.user_id==='student-1')?.bio,'bio-1','Profile text renders while link signing waits');
+   assert.equal(h.assetStats().peakSigns,4,'The avatar batch must wait for a shared slot');
+   h.releaseAssetRequests();
+   h.holdAssetRequests();
+   await Promise.all(wallImages);
+   await h.settle();
+   assert.equal(h.assetRequests().filter(request=>request.batch).length,1,'The released slot starts the first avatar batch');
+   h.fixture('game_profiles',[{...profiles[0],avatar_path:'game-a/avatars/perf-new.webp'},...profiles.slice(1)]);
+   h.render().setActiveView('parties');
+   await h.settle();
+   assert.equal(h.assetRequests().filter(request=>request.batch).length,1,'The changed roster waits for existing links');
+   h.releaseAssetRequests();
+   for(let i=0;i<5;i++)await tick();
+   const avatars=h.assetRequests().flatMap(request=>request.paths).filter(path=>path.includes('/avatars/'));
+   assert.deepEqual(avatars.sort(),[...profiles.map(row=>row.avatar_path),'game-a/avatars/perf-new.webp'].sort(),
+    'The existing two avatar paths are not signed again');
+   assert(h.render().profiles.every(row=>row.avatar_url==='https://example.invalid/'+row.avatar_path));
+  }finally{h.releaseAssetRequests();h.dispose();}
+ });
+ await check('Storage 402 on the first avatar stops the next bucket and refresh during backoff',async()=>{
+  const h=harness({effects:true});
+  const ordinary='game-a/avatars/perf-0.webp';
+  const teacher='teacher-assets/teacher-a/avatars/perf-1.webp';
+  try{
+   h.setQuotaAssetPath(ordinary);
+   h.fixture('game_profiles',[
+    {game_id:'game-a',user_id:'student-0',avatar_path:ordinary},
+    {game_id:'game-a',user_id:'teacher-a',avatar_path:teacher}
+   ]);
+   await h.settle();
+   h.render().setActiveView('profile');
+   await h.settle();
+   for(let i=0;i<5;i++)await tick();
+   assert.equal(h.assetRequests().length,1,'HTTP 402 must stop the second bucket');
+   assert.equal(h.render().profiles.length,2,'Missing images leave the profile readable');
+   h.setQuotaAssetPath(null);
+   await h.render().refresh();await h.settle();
+   assert.equal(h.assetRequests().length,1,'A refresh within the backoff sends no new Storage requests');
+   await h.advance(61000);
+   await h.render().refresh();await h.settle();
+   for(let i=0;i<5;i++)await tick();
+   assert.equal(h.assetRequests().length,3,'Two avatar links recover after the backoff');
+   assert(h.render().profiles.every(row=>row.avatar_url?.includes('/avatars/')));
+  }finally{h.dispose();}
  });
  await check('Entry v5 reuses all RLS-scoped projections with old-server fallback',async()=>{
   const source=fs.readFileSync(path.join(root,'components/game/useRepublicGame.ts'),'utf8').replace(/\r\n/g,'\n');

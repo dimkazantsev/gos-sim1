@@ -19,14 +19,14 @@ const {blitzBoundedRequest,BLITZ_RPC_TIMEOUT_MS}=requestModule();
 assert.equal(BLITZ_RPC_TIMEOUT_MS,10000);
 assert(component.includes("BLITZ_RECEIVE_GRACE_MS=2000")&&component.includes("BLITZ_CHOICE_WINDOW_MS=20_000"),'The 20+2-second server contract must remain unchanged');
 assert(component.includes('BLITZ_UNCONFIRMED')&&component.includes('Проверить результат в истории'),'An ambiguous server failure must not be presented as a wrong answer');
-assert(component.includes("blitz_archive_filtered")&&component.includes('finally{if(token===request.current)setLoading(false)}'),'Archive must stop displaying indefinite loading');
+assert(component.includes('blitz_archive_filtered')&&/finally\{[^}]*if\(token===request\.current\)setLoading\(false\)/.test(component),'Archive must stop displaying indefinite loading');
 assert.equal(component.split('blitzBoundedRequest(').length-1,6,'All six direct Blitz RPC paths are bounded');
 assert(source.includes("blitzBoundedRequest(signal=>supabase.rpc('blitz_inbox_counts'"),'The shared archive and badge count also has a deadline');
 assert(!component.includes('await supabase.rpc('),'No unbounded Blitz RPC left');
 
-function archiveHarness(){
+function archiveHarness({historyRows=row=>[row]}={}){
  const rootHooks=[],effects=[],calls=[],counters=[],badge=[];
- let hooks=rootHooks,cursor=0,child=null;
+ let hooks=rootHooks,cursor=0,child=null,archiveTimer;
  const unchanged=(entry,deps)=>entry&&entry.deps.length===deps.length&&entry.deps.every((value,index)=>Object.is(value,deps[index]));
  const react={
   useState(initial){
@@ -59,7 +59,7 @@ function archiveHarness(){
    started_at:answered?'2026-10-25T11:01:00Z':null,answered_at:answered?'2026-10-25T11:01:10Z':null,
    question:answered?'Вопрос с ответом':null,topic:'Конституция',options:answered?['Первый','Второй']:null,
    chosen_index:answered?1:null,correct_index:answered?0:null,is_correct:answered?false:null};
-  return {abortSignal:()=>Promise.resolve({data:[row],error:null})};
+  return {abortSignal:()=>Promise.resolve(historyRows(row,args)).then(data=>({data,error:null}))};
  };
  const jsx=(type,props,key)=>({type,props,key});
  const requests=requestModule({rpc});
@@ -68,7 +68,10 @@ function archiveHarness(){
   '@/lib/supabase':{supabase:{rpc}},'../ui/useDialog':{useDialog:()=>null}};
  const exports={};
  const browser=new EventTarget();
- Object.assign(browser,{setInterval:()=>1,clearInterval:()=>{}});
+ Object.assign(browser,{
+  setInterval(callback,delay){if(delay===20000)archiveTimer=callback;return delay},
+  clearInterval(delay){if(delay===20000)archiveTimer=undefined}
+ });
  const compiled=ts.transpileModule(component,{compilerOptions}).outputText;
  vm.runInNewContext(compiled,{exports,require:name=>modules[name],window:browser,document:{body:{},visibilityState:'visible'},Event});
  const badgeMarker="['blitz_assignments'],";
@@ -87,6 +90,7 @@ function archiveHarness(){
  const {notifyGameDataRefresh,GAME_DATA_REFRESH_EVENT}=fixtureModule(
   fs.readFileSync('components/game/useGameTableSync.ts','utf8'),{react},{window:browser,CustomEvent});
  return {counters,calls,badge,
+  archiveTick(){archiveTimer()},
   attachBadge(gameId='test-game',userId='student-1'){
    return subscribe({id:gameId},{kind:'student',user_id:userId},false,browser,notifyGameDataRefresh,
     GAME_DATA_REFRESH_EVENT,requests.invalidateBlitzInboxCounts);
@@ -171,7 +175,7 @@ async function checkSharedCounter(){
 }
 
 async function checkChangedCounter(){
- const noPending={data:{pending:0,scheduled:0,answered:2},error:null};
+ const staleEmpty={data:{pending:0,scheduled:0,answered:2},error:null};
  for(const badgeFirst of [false,true]){
   const changed=archiveHarness();
   if(badgeFirst)changed.attachBadge();
@@ -185,24 +189,25 @@ async function checkChangedCounter(){
   await flushArchive();
   assert.equal(changed.counters.length,2,'One change starts one new shared count');
   if(badgeFirst){
-   changed.counters[0](inboxCounts);
+   changed.counters[0](staleEmpty);
    await old;
    await flushArchive();
    assert.equal(countListReads(changed),0,'The old refresh may not load history');
    const duringRefresh=changed.refreshBadge();
    await flushArchive();
    assert.equal(changed.counters.length,2,'Old completion does not drop the new pending count');
-   changed.counters[1](noPending);
+   changed.counters[1](inboxCounts);
    await Promise.all([fresh,duringRefresh]);
   }else{
-   changed.counters[1](noPending);
+   changed.counters[1](inboxCounts);
    await fresh;
-   changed.counters[0](inboxCounts);
+   changed.counters[0](staleEmpty);
    await old;
   }
   await flushArchive();
-  assert.deepEqual(changed.badge,badgeFirst?[0,0]:[0],'A late snapshot may not update the badge');
-  assert.equal(renderedInboxCount(changed),0,'A late snapshot may not update the archive');
+  assert.deepEqual(changed.badge,badgeFirst?[1,1]:[1],'A late empty snapshot may not update the badge');
+  assert.equal(renderedInboxCount(changed),1,'A late empty snapshot may not update the archive');
+  assert(article(changed.render()),'A late empty snapshot may not clear the current archive rows');
   assert.equal(countListReads(changed),1,'Only the current archive refresh loads the history');
  }
  console.log('PASS Blitz local invalidation: one fresh shared count, stale completions ignored in both listener orders');
@@ -320,6 +325,106 @@ async function checkArchiveRequests(){
  console.log('PASS Blitz archive requests: one counter and one current list during a tab switch, zero lists after close, scoped rendering, counter failure recovery');
 }
 
+async function checkEmptyArchiveFilters(){
+ const emptyCounts={data:{pending:0,scheduled:0,answered:0},error:null};
+ const refresh=tree=>findElement(tree,element=>element.props?.['aria-label']==='Обновить историю').props.onClick();
+ const empty=archiveHarness({historyRows:()=>[]});
+ empty.render();
+ await flushArchive();
+ empty.counters[0]({data:{pending:0,scheduled:0,answered:1},error:null});
+ await flushArchive();
+ const pending=empty.render();
+ assert.equal(countListReads(empty),0,'A fresh zero pending and scheduled total skips the history request');
+ assert(findElement(pending,element=>element.props?.children==='Неотвеченных вопросов нет.'));
+
+ answeredTab(pending).props.onClick();
+ empty.render();
+ await flushArchive();
+ empty.counters[1]({data:{pending:1,scheduled:0,answered:0},error:null});
+ await flushArchive();
+ const answered=empty.render();
+ assert.equal(countListReads(empty),0,'A fresh zero answered total skips the history request');
+ assert(findElement(answered,element=>element.props?.children==='Ответов пока нет.'));
+ assert(!findElement(answered,element=>element.props?.role==='status'),'An empty result ends loading');
+
+ refresh(answered);
+ await flushArchive();
+ assert.equal(empty.counters.length,3,'A manual refresh still starts a fresh count');
+ empty.counters[2]({data:null,error:null});
+ await flushArchive();
+ assert.equal(countListReads(empty),1,'An absent count still loads history');
+
+ const scheduled=archiveHarness({historyRows:row=>[{...row,available_at:'2099-01-01T00:00:00Z'}]});
+ scheduled.render();
+ await flushArchive();
+ scheduled.counters[0]({data:{pending:0,scheduled:1,answered:0},error:null});
+ await flushArchive();
+ const scheduledList=scheduled.render();
+ assert.equal(countListReads(scheduled),1,'Scheduled questions still load when none are available yet');
+ assert(findElement(scheduledList,element=>element.props?.children==='Запланирован'));
+
+ refresh(scheduledList);
+ await flushArchive();
+ scheduled.counters[1](emptyCounts);
+ await flushArchive();
+ assert.equal(countListReads(scheduled),1,'A newly empty list skips a redundant history request');
+ assert(!article(scheduled.render()),'A freshly empty list clears the previously loaded rows');
+ console.log('PASS Blitz archive skips history for fresh zero counts, with scheduled questions and missing counts preserved');
+}
+
+async function checkArchivePagination(){
+ let resolvePage;
+ const counts={data:{pending:31,scheduled:0,answered:0},error:null};
+ const history=archiveHarness({historyRows:(row,{p_offset})=>p_offset
+  ?new Promise(resolve=>{resolvePage=()=>resolve([{...row,id:'next-page'}])})
+  :Array.from({length:30},(_,index)=>({...row,id:'first-page-'+index}))});
+ const more=tree=>findElement(tree,element=>element.props?.className==='secondary blitzArchiveMore');
+ const nextPage=tree=>findElement(tree,element=>element.key==='next-page');
+ const offsets=()=>history.calls.filter(call=>call.name==='blitz_archive_filtered').map(call=>call.args.p_offset);
+ history.render();
+ await flushArchive();
+ history.counters[0](counts);
+ await flushArchive();
+ more(history.render()).props.onClick();
+ await flushArchive();
+
+ history.archiveTick();
+ await flushArchive();
+ history.counters[1]?.(counts);
+ await flushArchive();
+ resolvePage();
+ await flushArchive();
+ const paginated=history.render();
+ if(more(paginated)){
+  more(paginated).props.onClick();
+  await flushArchive();
+  resolvePage();
+  await flushArchive();
+ }
+ assert.deepEqual(offsets(),[0,30],'The timer must not require the user to load the same page twice');
+ assert.equal(history.counters.length,1,'A background tick does not start a count during pagination');
+ assert(nextPage(paginated),'The requested next page remains visible');
+
+ history.archiveTick();
+ await flushArchive();
+ assert.equal(history.counters.length,2,'The following timer tick still reconciles after the page settles');
+ history.counters[1](counts);
+ await flushArchive();
+ assert.deepEqual(offsets(),[0,30,0]);
+
+ more(history.render()).props.onClick();
+ await flushArchive();
+ history.localChange();
+ await flushArchive();
+ assert.equal(history.counters.length,3,'Assignment updates still refresh during pagination');
+ history.counters[2](counts);
+ await flushArchive();
+ resolvePage();
+ await flushArchive();
+ assert(!nextPage(history.render()),'The earlier page does not override the refreshed history');
+ console.log('PASS Blitz archive pagination: the timer preserves the requested page and resumes while real updates can still refresh');
+}
+
 async function run(){
  let started=0,aborted=false;
  await assert.rejects(
@@ -339,6 +444,8 @@ async function run(){
  await checkChangedCounter();
  await checkRealtimeArchiveCounter();
  await checkArchiveRequests();
+ await checkEmptyArchiveFilters();
+ await checkArchivePagination();
  console.log('PASS: bounded Blitz request, transport abort, no replay, ambiguous acceptance, archive recovery and intact scoring contract');
 }
 run().catch(error=>{console.error(error);process.exitCode=1});

@@ -251,12 +251,14 @@ function BlitzArchivePanel({gameId,userId,open,onClose}:BlitzArchiveProps){
  useEffect(()=>{if(!activeFeedback)return;const timer=window.setTimeout(()=>{activeTurn.current=false;setActive(null);setActiveFeedback(null);void refresh()},4800);return()=>window.clearTimeout(timer)},[activeFeedback]);
 
  const request=useRef(0);
+ const pageRequest=useRef<number|null>(null);
  const openFilter=useRef<typeof filter|null>(null);
  const dialogRef=useDialog(open,onClose);
  const load=useCallback(async(next=0,refreshToken?:number)=>{
   if(openFilter.current!==filter)return;
   const token=refreshToken??++request.current;
   if(token!==request.current)return;
+  if(next)pageRequest.current=token;
   setLoading(true);setError('');
   try{
    const r=await blitzBoundedRequest(signal=>
@@ -270,7 +272,10 @@ function BlitzArchivePanel({gameId,userId,open,onClose}:BlitzArchiveProps){
    }
   }catch(e){
    if(token===request.current)setError(userError(e));
-  }finally{if(token===request.current)setLoading(false)}
+  }finally{
+   if(pageRequest.current===token)pageRequest.current=null;
+   if(token===request.current)setLoading(false);
+  }
  },[gameId,userId,filter]);
  const refresh=useCallback(async()=>{
   if(openFilter.current!==filter)return;
@@ -281,7 +286,14 @@ function BlitzArchivePanel({gameId,userId,open,onClose}:BlitzArchiveProps){
    token===request.current&&openFilter.current===filter&&!activeTurn.current&&!activeLock.current
   );
   if(token!==request.current)return;
-  if(result)setCounts(result);
+  if(result){
+   setCounts(result);
+   const empty=filter==='answered'?result.answered===0:result.pending===0&&result.scheduled===0;
+   if(empty){
+    setRows([]);setOffset(0);setHasMore(false);setLoading(false);
+    return;
+   }
+  }
   await load(0,token);
  },[gameId,userId,filter,load]);
  useEffect(()=>{setRows([]);
@@ -301,7 +313,9 @@ function BlitzArchivePanel({gameId,userId,open,onClose}:BlitzArchiveProps){
    void Promise.resolve().then(()=>{if(token===request.current)void refresh()});
   };
   window.addEventListener('blitz:updated',update);
-  const timer=window.setInterval(()=>{if(!active&&document.visibilityState==='visible')void refresh()},20000);
+  const timer=window.setInterval(()=>{
+   if(!active&&document.visibilityState==='visible'&&pageRequest.current!==request.current)void refresh();
+  },20000);
   return()=>{window.removeEventListener('blitz:updated',update);window.clearInterval(timer)};
  },[gameId,userId,open,refresh,active?.id]);
  if(!open||typeof document==='undefined')return null;

@@ -14,6 +14,10 @@ type SignOptions={
  signMany:(bucket:AssetBucket,paths:string[])=>Promise<BatchResponse>;
  isCurrent:()=>boolean;
 };
+function isQuotaError(error:unknown){
+ const status=error as {status?:number|string;statusCode?:number|string}|null;
+ return String(status?.status??status?.statusCode)==='402';
+}
 
 /** Reduce per-file Storage calls without mixing the URLs of separate
  * authorised files, users, games or buckets. On batch failure the existing
@@ -43,7 +47,7 @@ export async function signDocumentAssetBatch(rows:readonly DocumentPath[],option
  await Promise.all(cached);
  if(!options.isCurrent())return rows.map(row=>({id:row.id,path:row.path,url:null}));
  // At most 20 objects per request and a single batch in flight.
- for(const [bucket,items] of groups){
+ batches:for(const [bucket,items] of groups){
   for(let offset=0;offset<items.length;offset+=20){
    if(!options.isCurrent())break;
    const chunk=items.slice(offset,offset+20);
@@ -51,12 +55,16 @@ export async function signDocumentAssetBatch(rows:readonly DocumentPath[],option
    if(chunk.length>1){
     try{
      const response=await options.signMany(bucket,chunk.map(item=>item.objectPath));
+     if(isQuotaError(response.error))break batches;
      if(!response.error&&Array.isArray(response.data)){
       const requested=new Set(chunk.map(item=>item.objectPath));
       matches=new Map(response.data.filter(item=>item.path&&item.signedUrl&&!item.error&&requested.has(item.path))
        .map(item=>[item.path as string,item.signedUrl as string]));
      }
-    }catch{/* The existing single-file path is the bounded fallback. */}
+    }catch(error){
+     if(isQuotaError(error))break batches;
+     // The existing single-file path is the bounded fallback.
+    }
    }
    // A failed batch or per-file denial never gets substituted with another path.
    // A failed batch must not fire 20 individual Storage signing requests at
