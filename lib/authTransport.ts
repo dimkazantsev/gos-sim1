@@ -31,7 +31,9 @@ export function isAuthVerificationRequest(input:RequestInfo|URL,init?:RequestIni
 
 /** Read only small entry responses under the same deadline as their fetch. */
 export async function readEntryResponse(response:Response,signal:AbortSignal):Promise<Response>{
- if(!response.body)return response;
+ // Browsers may expose an empty ReadableStream even for HTTP 204/205/304.
+ // Reconstructing such a response with an ArrayBuffer throws a TypeError.
+ if(response.status===204||response.status===205||response.status===304||!response.body)return response;
  try{return new Response(await response.arrayBuffer(),response)}
  catch(error){
   // A received service restriction remains authoritative even if its body stalls.
