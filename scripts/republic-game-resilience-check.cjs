@@ -160,6 +160,8 @@ function harness({effects=false,compiledCode=code}={}){
     const fixtureRows=(table,defaults)=>fixtures.has(table)
      ?JSON.parse(JSON.stringify(fixtures.get(table))).filter(row=>row.game_id===id)
      :defaults;
+    if(name==='get_political_wall_page'&&args.p_cursor_id&&fixtures.has('qa_political_older'))
+     return{data:{posts:fixtureRows('qa_political_older',[]),media:[],formal_links:[],has_more:false},error:null,status:200};
     return{data:{
      posts:fixtureRows('political_posts',[{id:'post-'+snapshot.revision,game_id:id,title:'post-'+snapshot.revision}]),
      media:fixtureRows('political_post_media',[]),
@@ -167,7 +169,7 @@ function harness({effects=false,compiledCode=code}={}){
      metric_history:fixtureRows('state_metric_history',[]),
      support_history:fixtureRows('party_support_history',[]),
      metrics:fixtureRows('state_metrics',[{id:'metric',game_id:id,value:snapshot.revision}]),
-     has_more:false,total_posts:fixtureRows('political_posts',[{id:'post-'+snapshot.revision,game_id:id}]).length,
+     has_more:fixtures.has('qa_political_older'),total_posts:fixtureRows('political_posts',[{id:'post-'+snapshot.revision,game_id:id}]).length,
      actor_options:[]
     },error:null,status:200};
    }
@@ -1133,6 +1135,34 @@ async function main(){
   olderWall.resolve();await h.settle();await h.advance(3000);assert.equal(h.render().politicalPosts[0].id,'post-3');
   const full=h.hold('games');h.setRevision(4);const refresh=h.render().refresh();await tick();h.setRevision(5);h.emit('political_posts');await h.advance(1000);full.resolve();await refresh;assert.equal(h.render().game.current_round,5);assert.equal(h.render().metrics[0].value,5);h.dispose();
  });
+ await check('Changing political feed search retires the previous history request',async()=>{
+  const h=harness({effects:true});
+  const post=(id,day)=>({id,game_id:'game-a',title:id,created_at:'2026-10-'+day+'T00:00:00Z',pinned:false});
+  const first=post('first','25'),older=post('older','24');
+  let old,slow;
+  try{
+   h.fixture('political_posts',[first]);h.fixture('qa_political_older',[older]);
+   await h.settle();h.render().setActiveView('actions');await h.settle();
+   assert.equal(h.render().politicalHasOlder,true);
+   old=h.hold('political_wall');
+   const obsolete=h.render().loadOlderPoliticalPosts();await tick();
+   assert.equal(h.render().politicalOlderLoading,true);
+   h.render().setPoliticalWallFullSearch(true);await h.settle();
+   h.render().setPoliticalWallFullSearch(false);await h.settle();
+   old.resolve();assert.equal(await obsolete,false,'Obsolete response must not apply after returning to paged mode');
+   assert.equal(h.render().politicalPosts.length,1);
+   assert.equal(h.render().politicalOlderLoading,false);
+   slow=h.hold('political_wall');
+   const timedOut=h.render().loadOlderPoliticalPosts();await tick();
+   await h.advance(20001);
+   assert.equal(await timedOut,false,'Stalled history request is bounded');
+   assert.match(h.render().error,/Загрузка истории публикаций/);
+   assert.equal(h.render().politicalOlderLoading,false,'Timeout releases the button');
+   slow.resolve();
+   assert.equal(await h.render().loadOlderPoliticalPosts(),true);
+   assert.deepEqual(JSON.stringify(h.render().politicalPosts.map(post=>post.id)),JSON.stringify(['first','older']));
+  }finally{old?.resolve();slow?.resolve();h.dispose()}
+ });
  await check('Same-channel message refresh keeps the latest accepted history',async()=>{
   const h=harness({effects:true});await h.settle();h.render().setChatOpen(true);await h.settle();assert.equal(h.render().channelId,'channel-a');const old=h.hold('chat_messages');h.setRevision(2);h.emit('chat_messages');await tick();h.setRevision(3);h.emit('chat_messages');await h.settle();assert.equal(h.render().messages[0].id,'message-3');old.resolve();await h.settle();assert.equal(h.render().messages[0].id,'message-3');h.dispose();
  });
@@ -1144,6 +1174,26 @@ async function main(){
   h.render().setChatOpen(true);await h.settle();
   assert(h.readCount('chat_messages')>before,'Opening the selected channel loads its recent page');
   h.dispose();
+ });
+ await check('General game refresh does not reload chat history; explicit chat refresh still works',async()=>{
+  const h=harness({effects:true});try{
+   await h.settle();h.render().setChatOpen(true);await h.settle();
+   assert.equal(h.render().channelId,'channel-a');
+   h.render().setChatOpen(false);await h.settle();
+   const closedReads=h.readCount('chat_messages');
+   await h.render().refresh();await h.settle();
+   assert.equal(h.readCount('chat_messages'),closedReads,'A closed chat must not download history during game refresh');
+   h.render().setChatOpen(true);await h.settle();
+   assert.equal(h.readCount('chat_messages'),closedReads+1,'Reopening must still refresh the selected channel');
+   const openReads=h.readCount('chat_messages');
+   await h.render().refresh();await h.settle();
+   assert.equal(h.readCount('chat_messages'),openReads,'An unrelated game refresh must not read history even if chat is open');
+   await h.render().refresh({chatHistory:true});await h.settle();
+   assert.equal(h.readCount('chat_messages'),openReads+1,'Explicit chat reconciliation must still refresh an open channel');
+   h.render().setChatOpen(false);await h.settle();
+   await h.render().refresh({chatHistory:true});await h.settle();
+   assert.equal(h.readCount('chat_messages'),openReads+1,'A closed chat must not read history even if reconciliation was requested');
+  }finally{h.dispose()}
  });
  await check('A completed send in an old channel does not cancel the new channel history',async()=>{
   const h=harness({effects:true});
