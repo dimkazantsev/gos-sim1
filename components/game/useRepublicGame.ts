@@ -2884,7 +2884,8 @@ export function useRepublicGame(gameId:string){
    const blockers=data.blockers.filter((item):item is string=>typeof item==='string');
    const warnings=data.warnings.filter((item):item is string=>typeof item==='string');
    const notice=data.ready?'Обязательные процедуры выполнены.':'Не завершены обязательные процедуры:\n'+blockers.slice(0,7).join('\n');
-   if(!window.confirm('Этап '+stageNo+'. '+notice+(warnings.length?'\nЗамечаний: '+warnings.length+'.':'')+'\n\nЗавершить этап?'))return false;
+   const budgetNotice=stageNo===13?'\n\nЕсли федеральный бюджет не принят и не опубликован, закрытие вызовет игровой дефолт и резкое ухудшение государственных показателей.':'';
+   if(!window.confirm('Этап '+stageNo+'. '+notice+(warnings.length?'\nЗамечаний: '+warnings.length+'.':'')+budgetNotice+'\n\nЗавершить этап?'))return false;
   }
   const r=await supabase.rpc('manage_game_stage',{p_game_id:gameId,p_stage_no:stageNo,p_action:action,p_minutes:minutes});
   if(r.error){setError(r.error.message);return false}
