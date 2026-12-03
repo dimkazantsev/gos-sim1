@@ -15,32 +15,34 @@ export function useBudgetPulse(gameId:string,enabled:boolean){
  const scope=useRef({gameId,enabled}),request=useRef(0),alive=useRef(false);
  // One calculation in flight per mounted game view. Concurrent invalidations
  // request at most one trailing reconciliation, rather than a new RPC each.
- const inFlight=useRef<{gameId:string;rerun:boolean;promise:Promise<void>}|null>(null);
+ const inFlight=useRef<{gameId:string;rerun:boolean;promise:Promise<boolean>}|null>(null);
  scope.current={gameId,enabled};
  const refresh=useCallback(async()=>{
-  if(!enabled||!gameId||!alive.current)return;
+  if(!enabled||!gameId||!alive.current)return false;
   const running=inFlight.current;
   if(running?.gameId===gameId){
    running.rerun=true; // A save during a slow read must not be lost.
    return running.promise;
   }
-  const state={gameId,rerun:false,promise:Promise.resolve()};
+  const state={gameId,rerun:false,promise:Promise.resolve(false)};
   const work=async()=>{
+   let succeeded=false;
    do{
-    state.rerun=false;
+    state.rerun=false;succeeded=false;
     const ticket=++request.current;
     try{
      const r=await supabase.rpc('get_budget_pulse',{p_game_id:gameId});
      if(!alive.current||ticket!==request.current||scope.current.gameId!==gameId||!scope.current.enabled)continue;
      if(r.error)throw r.error;
      if(r.data?.game_id!==gameId||!Number.isFinite(Number(r.data?.calculation?.revenue)))throw new Error('Не удалось получить общий расчет доходов бюджета.');
-     setPulse(r.data as BudgetPulse);setError('');
+     setPulse(r.data as BudgetPulse);setError('');succeeded=true;
     }catch(e){if(alive.current&&ticket===request.current&&scope.current.gameId===gameId)setError(userError(e));}
    }while(state.rerun&&alive.current&&scope.current.enabled&&scope.current.gameId===gameId);
+   return succeeded;
   };
   state.promise=work();
   inFlight.current=state;
-  try{await state.promise}finally{if(inFlight.current===state)inFlight.current=null}
+  try{return await state.promise}finally{if(inFlight.current===state)inFlight.current=null}
  },[gameId,enabled]);
  useEffect(()=>{
   alive.current=true;setPulse(null);setError('');
@@ -67,8 +69,11 @@ export function useBudgetPulse(gameId:string,enabled:boolean){
    lastAutomaticAt=Date.now();dirtyWhileHidden=false;void refresh();
   }
   function changed(event:Event){
-   const detail=(event as CustomEvent<{gameId?:string;table?:string}>).detail;
+   const detail=(event as CustomEvent<{gameId?:string;table?:string;budgetSettled?:boolean}>).detail;
    if(detail?.gameId!==gameId||detail.table&&!relevant.has(detail.table))return;
+   // A general refresh already fetched this snapshot. Real table invalidations
+   // and failed general refreshes still follow the usual recovery path.
+   if(!detail.table&&detail.budgetSettled)return;
    if(document.visibilityState!=='visible'){dirtyWhileHidden=true;return}
    scheduleAutomatic();
   }
