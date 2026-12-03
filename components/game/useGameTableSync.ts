@@ -32,12 +32,12 @@ export function notifyEventPendingCount(gameId:string,userId:string,count:number
  window.dispatchEvent(new CustomEvent(EVENT_PENDING_COUNT_EVENT,{detail:{gameId,userId,count}}));
 }
 export function notifySectionUpdates(gameId:string){window.dispatchEvent(new CustomEvent(SECTION_UPDATES_REFRESH_EVENT,{detail:{gameId}}))}
-export function notifyGameDataRefresh(gameId:string,table?:string,caseId?:string){
+export function notifyGameDataRefresh(gameId:string,table?:string,caseId?:string,options?:{budgetSettled?:boolean}){
  // KSRF proposals only invalidate their own small list. Broadcasting through
  // the generic event caused unrelated stage widgets to query on every proposal.
  const eventName=table==='parliamentary_election_rules'||table==='regional_election_rules'
   ?KSRF_PROPOSAL_REFRESH_EVENT:GAME_DATA_REFRESH_EVENT;
- window.dispatchEvent(new CustomEvent(eventName,{detail:{gameId,table,caseId}}));
+ window.dispatchEvent(new CustomEvent(eventName,{detail:{gameId,table,caseId,budgetSettled:options?.budgetSettled}}));
 }
 
 // Stage workspaces do not open Postgres Changes subscriptions themselves.

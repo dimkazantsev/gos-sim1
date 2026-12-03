@@ -2782,8 +2782,8 @@ export function useRepublicGame(gameId:string){
  async function refreshCrisisState(){await refreshAffected(['game_crises'])}
  async function refresh({chatHistory=false}:{chatHistory?:boolean}={}){
   invalidatePartyRows();await loadAll(false);
-  await Promise.all([hydrateActiveView(false,true),refreshBudgetPulse()]);
-  notifyGameDataRefresh(gameId);
+  const [,budgetSettled]=await Promise.all([hydrateActiveView(false,true),refreshBudgetPulse()]);
+  notifyGameDataRefresh(gameId,undefined,undefined,{budgetSettled});
   // Game actions don't change chat history. Chat mutations can explicitly
   // reconcile it when the socket may not deliver the corresponding event.
   if(chatHistory&&chatOpenRef.current&&channelRef.current)await loadMessages(channelRef.current);
