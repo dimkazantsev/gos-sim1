@@ -15,7 +15,7 @@ assert(source.includes("channel.on('broadcast',{event:'game_parties_changed'}")&
  source.includes("if(!currentConnection()||payload.payload?.table!=='game_parties')return;")&&
  source.includes("invalidatePartyRows();\n   dirtyTables.add('game_parties');"),
  'Authorised game-party Broadcast must invalidate cached rows without full-row push');
-assert(source.includes('async function refresh(){invalidatePartyRows()'),'Manual refresh invalidates presentation cache');
+assert.match(source,/async function refresh\([^\n]*\)\s*\{\s*invalidatePartyRows\(\)/,'Manual refresh must invalidate the presentation cache before reading');
 assert(source.includes("channel.on('broadcast',{event:'ballots_changed'}")&&source.includes("if(openVotes.length)reconcileTables.add('vote_ballots')"),'Votes use private push with sparse missed-event fallback');
 const simulate=async i=>{
  let clock=1000000,requests=0;
