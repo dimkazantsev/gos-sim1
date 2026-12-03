@@ -103,7 +103,7 @@ export function useRepublicGame(gameId:string){
  const [politicalSearchLoading,setPoliticalSearchLoading]=useState(false);
  const [politicalPostTotal,setPoliticalPostTotal]=useState(0);
  const politicalCursor=useRef<Pick<PoliticalPost,'id'|'created_at'|'pinned'>|null>(null);
- const politicalOlderLoaded=useRef(false),politicalPagePending=useRef(false),politicalFullMode=useRef(false);
+ const politicalOlderLoaded=useRef(false),politicalPagePending=useRef<AbortController|null>(null),politicalFullMode=useRef(false);
  // Single RLS-scoped political-wall read per game, identity, and feed mode.
  // Burst invalidations queue one trailing consistency read, never a new socket.
  const politicalWallFlight=useRef<{scope:string;queued:boolean;promise:Promise<void>}|null>(null);
@@ -449,7 +449,7 @@ export function useRepublicGame(gameId:string){
   setStages([]);setParties([]);setVotes([]);setBallots([]);setEvaluations([]);setCrises([]);setDocuments([]);setActivities([]);setPresence([]);setProfiles([]);
   setPartyDocuments([]);setPartyInvitations([]);setPartyMandateRows([]);setPartyAgreements([]);setRegionalControl([]);setFormalDocuments([]);setFormalHistory([]);
   setPoliticalPosts([]);setPoliticalMedia([]);setPostFormalLinks([]);
-  politicalCursor.current=null;politicalOlderLoaded.current=false;politicalPagePending.current=false;politicalFullMode.current=false;
+  politicalCursor.current=null;politicalOlderLoaded.current=false;politicalPagePending.current?.abort();politicalPagePending.current=null;politicalFullMode.current=false;
   politicalWallFlight.current=null;
   setPoliticalHasOlder(false);setPoliticalOlderLoading(false);setPoliticalSearchLoading(false);setPoliticalPostTotal(0);setPoliticalActorOptions([]);
   setMetricHistory([]);setPartySupportHistory([]);setImpactRules([]);setImpactLedger([]);
@@ -589,7 +589,7 @@ export function useRepublicGame(gameId:string){
    };
   const visible=()=>{if(document.visibilityState==='visible')recover()};
   window.addEventListener('focus',recover);window.addEventListener('online',recover);document.addEventListener('visibilitychange',visible);
-  return()=>{disposed=true;alive.current=false;readEpoch.current++;subscription.unsubscribe();clearTimeout(authReloadTimer);clearReconnectRetry();window.removeEventListener('focus',recover);window.removeEventListener('online',recover);document.removeEventListener('visibilitychange',visible);if(realtimeReloadTimer.current){clearTimeout(realtimeReloadTimer.current);realtimeReloadTimer.current=null}realtimeReloadVersion.current++;realtimeReloadRunning.current=false;realtimeReloadQueued.current=false;};
+  return()=>{disposed=true;alive.current=false;readEpoch.current++;politicalPagePending.current?.abort();politicalPagePending.current=null;subscription.unsubscribe();clearTimeout(authReloadTimer);clearReconnectRetry();window.removeEventListener('focus',recover);window.removeEventListener('online',recover);document.removeEventListener('visibilitychange',visible);if(realtimeReloadTimer.current){clearTimeout(realtimeReloadTimer.current);realtimeReloadTimer.current=null}realtimeReloadVersion.current++;realtimeReloadRunning.current=false;realtimeReloadQueued.current=false;};
  },[gameId]);
 
  useEffect(()=>{
@@ -1866,13 +1866,14 @@ export function useRepublicGame(gameId:string){
 
  async function loadOlderPoliticalPosts():Promise<boolean>{
   if(!politicalHasOlder||politicalFullMode.current||politicalPagePending.current||!politicalCursor.current)return false;
-  const cursor=politicalCursor.current,epoch=readEpoch.current;
-  politicalPagePending.current=true;setPoliticalOlderLoading(true);
+  const cursor=politicalCursor.current,epoch=readEpoch.current,request=new AbortController();
+  const current=()=>alive.current&&activeGameRef.current===gameId&&readEpoch.current===epoch&&politicalPagePending.current===request;
+  politicalPagePending.current=request;setPoliticalOlderLoading(true);
   try{
-   const r=await supabase.rpc('get_political_wall_page',{
+   const r=await within(supabase.rpc('get_political_wall_page',{
     p_game_id:gameId,p_cursor_pinned:!!cursor.pinned,p_cursor_created_at:cursor.created_at,p_cursor_id:cursor.id
-   });
-   if(!alive.current||activeGameRef.current!==gameId||readEpoch.current!==epoch||politicalFullMode.current)return false;
+   }).abortSignal(request.signal),BOOTSTRAP_TIMEOUT_MS,'Загрузка истории публикаций');
+   if(!current())return false;
    if(r.error){setError(r.error);return false}
    const page=r.data as {posts?:PoliticalPost[];media?:PoliticalPostMedia[];formal_links?:PoliticalPostFormalLink[];has_more?:boolean}|null;
    if(!page||!Array.isArray(page.posts)||!Array.isArray(page.media)||!Array.isArray(page.formal_links)){setError('Не удалось загрузить историю публикаций.');return false}
@@ -1893,16 +1894,18 @@ export function useRepublicGame(gameId:string){
     return [...new Map([...previous,...page.media!.map(row=>({...row,url:cached.get(row.id)?.url||null}))].map(row=>[row.id,row])).values()];
    });
    return true;
+  }catch(error){
+   request.abort();
+   if(current())setError(error);
+   return false;
   }finally{
-   if(activeGameRef.current===gameId&&readEpoch.current===epoch){
-    politicalPagePending.current=false;setPoliticalOlderLoading(false);
-   }
+   if(current()){politicalPagePending.current=null;setPoliticalOlderLoading(false)}
   }
  }
  function setPoliticalWallFullSearch(enabled:boolean){
   if(politicalFullMode.current===enabled)return;
   politicalFullMode.current=enabled;politicalOlderLoaded.current=false;politicalCursor.current=null;
-  politicalPagePending.current=false;setPoliticalHasOlder(false);
+  politicalPagePending.current?.abort();politicalPagePending.current=null;setPoliticalOlderLoading(false);setPoliticalHasOlder(false);
   if(enabled)setPoliticalSearchLoading(true);
   void loadPoliticalWall();
  }
@@ -2777,7 +2780,14 @@ export function useRepublicGame(gameId:string){
   for(const table of tables)notifyGameDataRefresh(gameId,table);
  }
  async function refreshCrisisState(){await refreshAffected(['game_crises'])}
- async function refresh(){invalidatePartyRows();await loadAll(false);await Promise.all([hydrateActiveView(false,true),refreshBudgetPulse()]);notifyGameDataRefresh(gameId);if(channelRef.current)await loadMessages(channelRef.current)}
+ async function refresh({chatHistory=false}:{chatHistory?:boolean}={}){
+  invalidatePartyRows();await loadAll(false);
+  await Promise.all([hydrateActiveView(false,true),refreshBudgetPulse()]);
+  notifyGameDataRefresh(gameId);
+  // Game actions don't change chat history. Chat mutations can explicitly
+  // reconcile it when the socket may not deliver the corresponding event.
+  if(chatHistory&&chatOpenRef.current&&channelRef.current)await loadMessages(channelRef.current);
+ }
  async function refreshDocuments(id:string){await loadFormalRegistry([id]);notifyGameDataRefresh(gameId,'formal_documents')}
  // A case decision can change the public metrics without making the
  // Political Process feed visible. Read only the metrics when the player is

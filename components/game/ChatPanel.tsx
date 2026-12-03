@@ -547,7 +547,7 @@ export default function ChatPanel({g,draft:text,onDraftChange:setText,previewCha
    const r=await supabase.rpc('delete_chat_messages',{p_message_ids:selectedMessages});
    if(r.error){setLocalError(userError(r.error));return}
    setSelectedMessages([]);
-   await g.refresh();
+   await g.refresh({chatHistory:true});
   }catch(e){setLocalError(userError(e))}
   finally{setDeletingMessages(false)}
  }
