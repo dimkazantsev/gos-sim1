@@ -3,7 +3,7 @@ import {useEffect,useRef,useState} from 'react';
 import {supabase} from '@/lib/supabase';
 import {userError} from '@/lib/userError';
 import type {Crisis} from './types';
-import {crisisPressure,crisisPressureLabel,crisisReadyToClose,crisisRule,crisisThreat} from './crisisManagementModel';
+import {crisisPressure,crisisPressureLabel,crisisRule,crisisThreat} from './crisisManagementModel';
 import styles from './CrisisRoom.module.css';
 
 type Kind='escalate'|'stabilize'|'finish';
@@ -38,7 +38,6 @@ export default function CrisisManagementPanel({crisis,teacher,readOnly=false,onC
  const [threat,setThreat]=useState(current.threat);
  const [containment,setContainment]=useState(current.containment);
  const [reason,setReason]=useState('');
- const [checks,setChecks]=useState<[boolean,boolean,boolean]>([false,false,false]);
  const [busy,setBusy]=useState(false);
  const [historyOpen,setHistoryOpen]=useState(false);
  const [history,setHistory]=useState<History[]>([]);
@@ -47,18 +46,13 @@ export default function CrisisManagementPanel({crisis,teacher,readOnly=false,onC
  const [historyVersion,setHistoryVersion]=useState(0);
  const pending=useRef<{fingerprint:string;id:string}|null>(null);
  const rule=crisisRule(crisis.crisis_type);
- const requirements=rule?.checks??[
-  'Непосредственная опасность устранена','Неотложные действия подтверждены','Защита людей и необходимые услуги обеспечены'
- ] as const;
  const editable=teacher&&!readOnly&&current.status==='active';
- const changed=threat!==current.threat||containment!==current.containment;
  const escalation=actionTarget('escalate',current,{threat,containment});
  const stabilization=actionTarget('stabilize',current,{threat,containment});
  const canEscalate=escalation!==null;
  const canStabilize=stabilization!==null;
  const validReason=reason.trim().length>=10&&reason.trim().length<=1200;
- const closeReady=crisisReadyToClose(current.threat,current.containment);
- const mayClose=editable&&closeReady&&!changed&&checks.every(Boolean)&&reason.trim().length>=20&&reason.trim().length<=1200;
+ const mayClose=editable;
  const pressure=crisisPressure(current.threat,current.containment);
  useEffect(()=>{setThreat(current.threat);setContainment(current.containment)},[crisis.id,current.revision,current.threat,current.containment]);
  useEffect(()=>{
@@ -78,13 +72,13 @@ export default function CrisisManagementPanel({crisis,teacher,readOnly=false,onC
   return()=>{cancelled=true};
  },[historyOpen,historyVersion,crisis.game_id,crisis.id]);
  async function apply(kind:Kind){
-  if(!editable||busy||!validReason)return;
+  if(!editable||busy||(kind!=='finish'&&!validReason))return;
   if(kind==='escalate'&&!canEscalate||kind==='stabilize'&&!canStabilize||kind==='finish'&&!mayClose)return;
   const note=reason.trim();
   const target=kind==='escalate'?escalation:kind==='stabilize'?stabilization:current;
   const nextThreat=target?.threat??current.threat;
   const nextContainment=target?.containment??current.containment;
-  const confirmations=kind==='finish'?checks:[false,false,false];
+  const confirmations=[false,false,false];
   const fingerprint=JSON.stringify([crisis.id,current.revision,kind,nextThreat,nextContainment,note,confirmations]);
   if(pending.current?.fingerprint!==fingerprint)pending.current={fingerprint,id:crypto.randomUUID()};
   const id=pending.current.id;setBusy(true);
@@ -97,7 +91,7 @@ export default function CrisisManagementPanel({crisis,teacher,readOnly=false,onC
    if(error){setError(userError(error));return}
    const result=data as Result|null;
    if(!result||!Number.isInteger(result.revision)){setError('Не получено подтверждение от сервера');return}
-   setConfirmed({...result,id:crisis.id});setReason('');setChecks([false,false,false]);pending.current=null;
+   setConfirmed({...result,id:crisis.id});setReason('');pending.current=null;
    if(historyOpen)setHistoryVersion(n=>n+1);
    try{await onChanged()}catch{setError('Решение сохранено, но обновление экрана не удалось. Обновите страницу.')}
   }catch(error){setError(userError(error))}
@@ -126,7 +120,7 @@ export default function CrisisManagementPanel({crisis,teacher,readOnly=false,onC
   {editable&&<div className={styles.managementEditor}>
    <label className={styles.managementReason}>Основание
     <textarea rows={2} maxLength={1200} value={reason} onChange={e=>setReason(e.target.value)}
-     placeholder="Опишите реальное осложнение или выполненную меру. Не менее 10 символов."/>
+     placeholder="Опишите осложнение или выполненную меру (не менее 10 символов). Для завершения основание необязательно."/>
    </label>
    <div className={styles.managementActions}>
     <button type="button" className="secondary" disabled={busy||!validReason||!canEscalate} onClick={()=>void apply('escalate')}>Обострить</button>
@@ -134,19 +128,12 @@ export default function CrisisManagementPanel({crisis,teacher,readOnly=false,onC
    </div>
    <p className={styles.managementNote}>После ввода основания выберите действие. «Обострить» учитывает усиление угрозы, «Стабилизировать» — увеличение локализации или снижение угрозы. Противоположные изменения ползунков не применяются; если нужный показатель не менялся, используется шаг 10 пунктов.</p>
    {!canEscalate&&<p className={styles.managementNote} role="status">Сила кризиса уже 100, локализация — 0. Дальнейшее числовое обострение невозможно.</p>}
-   <fieldset className={styles.managementChecks}>
-    <legend>Условия завершения острой фазы</legend>
-    {requirements.map((text,index)=><label key={index}>
-     <input type="checkbox" checked={checks[index]} onChange={e=>setChecks(prev=>prev.map((v,i)=>i===index?e.target.checked:v) as [boolean,boolean,boolean])}/>
-     <span>{text}</span>
-    </label>)}
-   </fieldset>
    <div className={styles.managementFinish}>
-    <p>{closeReady?'Числовые условия выполнены. Подтвердите три обстоятельства и опишите итог.':'Для завершения нужны сила кризиса не выше 30 и локализация не ниже 70. Последствия могут устраняться дальше.'}</p>
+    <p>Преподаватель может завершить кризис в любой момент. Сохранённые показатели не изменяются; пояснение необязательно.</p>
     <button type="button" className="primary" disabled={busy||!mayClose} onClick={()=>void apply('finish')}>Завершить кризис</button>
    </div>
   </div>}
-  {current.status==='resolved'&&<p className={styles.managementNote} role="status">Острая фаза завершена. Журнал изменений сохранён.</p>}
+  {current.status==='resolved'&&<p className={styles.managementNote} role="status">Кризисный сценарий завершён. Журнал и фактические показатели сохранены.</p>}
   <button type="button" className={styles.managementHistoryButton} aria-expanded={historyOpen} onClick={()=>setHistoryOpen(v=>!v)}>
    {historyOpen?'Скрыть журнал':'Показать журнал изменений'}
   </button>

@@ -53,3 +53,13 @@ assert(discussion.includes('/материал недоступен/i'),'Deleted 
 assert(discussion.includes('missingPost.current=true;void refreshGame.current()'),'Stale requests must refresh only once');
 assert(game.includes('visiblePostIds.has(x.post_id)')||game.includes('visiblePostIds.has(item.post_id)'),'No signed media URLs for deleted posts');
 console.log('PASS crisis baseline, hard metric cap, audit preservation and deleted-post UX');
+
+const crisisPanel=read('components/game/CrisisManagementPanel.tsx');
+const closureSql=read('supabase/migrations/20261204101712_crisis_teacher_unconditional_finish.sql');
+assert(crisisPanel.includes("const mayClose=editable;")&&crisisPanel.includes("disabled={busy||!mayClose}"),'Teacher may close regardless of indicators');
+assert(crisisPanel.includes("kind!=='finish'&&!validReason")&&!crisisPanel.includes('checks.every(Boolean)'),'No mandatory reason or confirmations for closing');
+assert(crisisPanel.includes("teacher&&!readOnly&&current.status==='active'"),'Student, preview and closed crisis remain protected');
+assert(closureSql.includes("private.is_game_teacher(c.game_id)")&&closureSql.includes("for update")&&closureSql.includes("already_applied"),'Server role, concurrency and retry guards remain');
+assert(!closureSql.includes('v_threat>30 or v_containment<70')&&!closureSql.includes('p_confirmed_conditions is distinct from'),'Server accepts administrative closure at any indicators');
+assert(closureSql.includes("p_threat is distinct from v_threat")&&closureSql.includes('crisis_management_history')&&closureSql.includes('public.game_events'),'Preserve indicators, audit and event');
+console.log('PASS teacher crisis closure independent of indicators and confirmations');
