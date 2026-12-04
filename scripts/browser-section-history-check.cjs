@@ -30,3 +30,24 @@ for(const file of ['components/GameClient.tsx','components/game/useBrowserSectio
 const hook=fs.readFileSync('components/game/useBrowserSectionHistory.ts','utf8');
 assert(!/supabase|router\.(push|replace)|setInterval/.test(hook.replace(/\/\/[^\n]*/g,'')));
 console.log('PASS browser section history: backward/forward, branch, deep link state, scope, cap, no new network calls, TS/TSX syntax.');
+
+// Regression: the generic section entry must not reset the remembered stage to zero.
+const client=fs.readFileSync('components/GameClient.tsx','utf8');
+const stagesView=fs.readFileSync('components/game/StagesView.tsx','utf8');
+const destination=client.match(/stageNo:(target\?\.stageNo\?\?[^,]+),documentId:target\?\.documentId/);
+assert(destination,'Actual navigation destination expression');
+const choose=new Function('next','target','view','focusStage','lastStageNo','return '+destination[1]);
+for(let n=0;n<=16;n++){
+ assert.equal(choose('stages',undefined,'documents',0,n),n,'Return to exact last stage, including map');
+ assert.equal(choose('stages',undefined,'stages',n,0),n,'Repeated section click preserves current stage');
+ assert.equal(choose('stages',{stageNo:0},'documents',0,n),0,'Explicit map wins');
+ assert.equal(choose('stages',{stageNo:16},'documents',0,n),16,'Explicit stage wins');
+ assert.equal(choose('votes',undefined,'stages',n,n),0,'Other section receives no stage');
+}
+assert(client.includes("useSavedGameState(gameId,g.me?.user_id,'stage-selected'"),'Last stage scoped to game and signed-in member');
+assert(client.includes("enabled:navigationHydrated&&stageLocationHydrated"),'Wait for saved location before navigation initialization');
+assert(client.includes("view==='stages'&&lastStageNo!==focusStage)setLastStageNo(focusStage)"),'Persist stage deep links and Back/Forward; other sections never reset stage');
+assert(stagesView.includes('useState(focusStageNo??0)')&&!stagesView.includes("'stage-selected'"),'No competing stage storage or first-render map flash');
+assert(stagesView.includes('onBack={()=>setSelected(null)}')&&stagesView.includes('onSelectStage?.(stage?.stage_no||0)'),'Explicit return to map remains available');
+assert(client.includes("step>=1&&step<=16?step:0"),'Direct link still controls initial stage');
+console.log('PASS last stage: 85 navigation cases, explicit map, deep links, account scope and no duplicate stage persistence.');
