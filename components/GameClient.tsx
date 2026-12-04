@@ -321,6 +321,8 @@ export default function GameClient({gameId,initialMobileMenuOpen=false}:{gameId:
  useEffect(()=>{g.setActiveView?.(view)},[g.setActiveView,view]);
  const focusFormalId=currentScreen.documentId;
  const focusStage=currentScreen.stageNo;
+ // Keep the last stage (including an explicit return to the map) outside the mounted view.
+ const [lastStageNo,setLastStageNo,stageLocationHydrated]=useSavedGameState(gameId,g.me?.user_id,'stage-selected',0,value=>Number.isInteger(value)&&Number(value)>=0&&Number(value)<=16);
  const [viewAs,setViewAs]=useState('');
  const [viewAsOpen,setViewAsOpen]=useState(false);
  const viewAsRef=useRef<HTMLDivElement>(null);
@@ -432,7 +434,7 @@ export default function GameClient({gameId,initialMobileMenuOpen=false}:{gameId:
     else setTourIndex(value=>value+1);
    }
   }
-  const destination:ScreenLocation={view:next,stageNo:target?.stageNo??0,documentId:target?.documentId??'',voteId:target?.voteId??'',templateKey:target?.templateKey??''};
+  const destination:ScreenLocation={view:next,stageNo:target?.stageNo??(next==='stages'?(view==='stages'?focusStage:lastStageNo):0),documentId:target?.documentId??'',voteId:target?.voteId??'',templateKey:target?.templateKey??''};
   browserNavigation.push(destination);
   finishScreenNavigation();
  }
@@ -666,7 +668,7 @@ export default function GameClient({gameId,initialMobileMenuOpen=false}:{gameId:
  },[game?.id,me?.user_id,previewMode,me?.kind]);
 
  const browserNavigation=useBrowserSectionHistory<ScreenLocation>({
-  scope:profileScope,enabled:navigationHydrated&&!!me?.user_id,state:screenHistory,setState:setScreenHistory,
+  scope:profileScope,enabled:navigationHydrated&&stageLocationHydrated&&!!me?.user_id,state:screenHistory,setState:setScreenHistory,
   valid:validScreen,same:sameScreen,initial:initialGameScreen,url:gameScreenUrl,
   normalize:(screen,fromPop)=>{
    if(screen.view==='teacher'&&(!teacher||previewMode))return {view:'dashboard',stageNo:0,documentId:''};
@@ -674,6 +676,8 @@ export default function GameClient({gameId,initialMobileMenuOpen=false}:{gameId:
    return screen;
   },onPop:()=>finishScreenNavigation(false)
  });
+ // Record deep links and browser Back/Forward as well as ordinary stage clicks.
+ useEffect(()=>{if(browserNavigation.ready&&stageLocationHydrated&&view==='stages'&&lastStageNo!==focusStage)setLastStageNo(focusStage)},[browserNavigation.ready,stageLocationHydrated,view,focusStage,lastStageNo]);
  const backIndex=onboardingRequired?-1:adjacentScreen(screenHistory.entries,screenHistory.index,-1,previewMode);
  const forwardIndex=onboardingRequired?-1:adjacentScreen(screenHistory.entries,screenHistory.index,1,previewMode);
  function moveHistory(index:number){

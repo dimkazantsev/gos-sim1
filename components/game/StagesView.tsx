@@ -12,7 +12,6 @@ import {formatDeadline} from './constants';
 import {STAGE_DETAILS} from './stageDetails';
 import {GAME_PHASES,gamePhaseForStage} from './stageSystem';
 import StageWorkspace from './StageWorkspace';
-import {useSavedGameState} from './useSavedGameState';
 
 // A consistent icon language for the sixteen institutions and decisions.
 const STAGE_ICONS=[UsersRound,SlidersHorizontal,Map,Landmark,UserRoundX,ClipboardCheck,Vote,Building2,Network,Target,ClipboardList,Scale,Wallet,MapPin,ShieldAlert,ChartNoAxesCombined] as const;
@@ -24,7 +23,7 @@ export default function StagesView({g,onOpenVotes,onOpenDocument,onCreateDocumen
  const [documentHolds,setDocumentHolds]=useState<{source_stage:number;blocked_stage:number;missing_documents:{title:string}[];penalty_points:number}[]>([]);
  const [holdError,setHoldError]=useState('');
  const [focusProgramId,setFocusProgramId]=useState('');
- const [selectedStageNo,setSelectedStageNo,stageSelectionHydrated]=useSavedGameState(g.game?.id,g.me?.user_id,'stage-selected',0,value=>Number.isInteger(value)&&Number(value)>=0&&Number(value)<=16);
+ const [selectedStageNo,setSelectedStageNo]=useState(focusStageNo??0);
  const selected=stages.find(s=>s.stage_no===selectedStageNo)||null;
  function setSelected(stage:Stage|null,scroll=true){
   setSelectedStageNo(stage?.stage_no||0);
@@ -44,7 +43,7 @@ export default function StagesView({g,onOpenVotes,onOpenDocument,onCreateDocumen
  const [stageFilter,setStageFilter]=useState<StageFilter>('all');
  const [phaseFilter,setPhaseFilter]=useState<string|null>(null);
  const [stageSearch,setStageSearch]=useState('');
- useEffect(()=>{if(stageSelectionHydrated&&focusStageNo!==undefined&&focusStageNo!==selectedStageNo){setSelectedStageNo(focusStageNo);setOpenMaterialsForStage(0)}},[focusStageNo,stageSelectionHydrated]);
+ useEffect(()=>{if(focusStageNo!==undefined&&focusStageNo!==selectedStageNo){setSelectedStageNo(focusStageNo);setOpenMaterialsForStage(0)}},[focusStageNo]);
  const detail=selected?STAGE_DETAILS[selected.stage_no]:null;
  const stageStatuses=stages.map(s=>s.stage_no+':'+s.status).join('|');
  const documentStates=g.formalDocuments.map(d=>d.id+':'+d.status_code).sort().join('|');
