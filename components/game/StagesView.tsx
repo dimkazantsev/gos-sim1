@@ -49,7 +49,7 @@ export default function StagesView({g,onOpenVotes,onOpenDocument,onCreateDocumen
  const stageStatuses=stages.map(s=>s.stage_no+':'+s.status).join('|');
  const documentStates=g.formalDocuments.map(d=>d.id+':'+d.status_code).sort().join('|');
  useEffect(()=>{
-  if(!g.game||teacher||readOnly||g.me?.kind!=='student'){setDocumentHolds([]);return}
+  if(!g.game||teacher||readOnly||g.me?.kind!=='student'||selectedStageNo===16){setDocumentHolds([]);setHoldError('');return}
   const gameId=g.game.id;let live=true;
   const refresh=async()=>{
    const result=await supabase.rpc('get_my_stage_document_holds',{p_game_id:gameId});
@@ -69,8 +69,8 @@ export default function StagesView({g,onOpenVotes,onOpenDocument,onCreateDocumen
   };
   window.addEventListener(GAME_DATA_REFRESH_EVENT,onRefresh);
   return()=>{live=false;clearTimeout(pending);window.removeEventListener(GAME_DATA_REFRESH_EVENT,onRefresh)}
- },[g.game?.id,g.me?.user_id,g.me?.kind,teacher,readOnly,stageStatuses,documentStates]);
- const selectedHold=selected&&!teacher?documentHolds.find(h=>h.blocked_stage<=selected.stage_no):null;
+ },[g.game?.id,g.me?.user_id,g.me?.kind,teacher,readOnly,stageStatuses,documentStates,selectedStageNo===16]);
+ const selectedHold=selected&&selected.stage_no!==16&&!teacher?documentHolds.find(h=>h.blocked_stage<=selected.stage_no):null;
  const current=stages.find(s=>isStageWorkOpen(g.game,s))||stages.find(s=>s.status!=='completed')||stages.at(-1);
 
  const completedCount=stages.filter(s=>s.status==='completed').length;
@@ -125,7 +125,7 @@ export default function StagesView({g,onOpenVotes,onOpenDocument,onCreateDocumen
     <p>Необходимо оформить: {selectedHold.missing_documents.map(d=>d.title).join('; ')}. {selectedHold.penalty_points>0?'Предварительная оценка снижена на 1 балл до устранения задолженности.':'Оценочный срок закончился, и новые баллы за действия на этом этапе не начисляются.'}</p>
     <button type="button" className="primary" onClick={()=>{setSelected(stages.find(x=>x.stage_no===selectedHold.source_stage)||null);setOpenMaterialsForStage(selectedHold.source_stage)}}>Перейти к документам этапа {selectedHold.source_stage}</button>
    </section>}
-   {holdError&&!teacher&&<p className="stageOperationsNotice" role="alert">{holdError}</p>}
+   {holdError&&!teacher&&selected.stage_no!==16&&<p className="stageOperationsNotice" role="alert">{holdError}</p>}
    <StageWorkspace
    g={g}
    stage={selected}

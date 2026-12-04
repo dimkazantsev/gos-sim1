@@ -9,10 +9,12 @@ const governance=fs.readFileSync('components/game/GovernanceStageWorkspace.tsx',
 const stageLogic=ts.transpileModule(stageSource,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const moduleObject={exports:{}};
 new Function('module','exports',stageLogic)(moduleObject,moduleObject.exports);
-const {isStageWorkOpen}=moduleObject.exports;
+const {isStageWorkOpen,stageWorkLabel}=moduleObject.exports;
 assert.equal(typeof isStageWorkOpen,'function');
 assert(stagesView.includes("get_my_stage_document_holds"),'Individual final-document debt remains enforced');
-assert(stagesView.includes('Boolean(selectedHold)'), 'Opening a stage does not circumvent student document debt');
+assert(stagesView.includes('Boolean(selectedHold)'), 'Other stages preserve student document debt');
+assert(stagesView.includes('selected.stage_no!==16&&!teacher?documentHolds.find'), 'Survey ignores earlier debt');
+assert(stagesView.includes("g.me?.kind!=='student'||selectedStageNo===16"), 'No debt RPC while answering survey');
 assert(governance.includes('disabled={stage.stage_no!==12&&(viewer||ksrfSessionBlocked)}'),'Existing workflow guards remain outside stage 12; reading tabs retain read-only navigation');
 assert(sql.includes("stage_no=9")&&sql.includes("stage_no=8"),'Only Stage 9 opened following approved Stage 8');
 assert(!sql.includes("stage_no IN (9,10,11"),'Do not unlock other future stages');
@@ -29,6 +31,19 @@ for(let n=1;n<=16;n++){
   assert(!isStageWorkOpen(game,{...s,game_id:'00000000-0000-4000-8000-000000000002'}),'Cross-game stage remains blocked');
  }
 }
+// All other stages may be locked; the final survey follows its own explicit status.
+const survey={...stage(16),status:'open',deadline:new Date(Date.now()-1000).toISOString()};
+for(const state of ['running','paused','lobby','finished']){
+ const paused={...game,status:state,turn_open:false,turn_ends_at:survey.deadline};
+ assert(isStageWorkOpen(paused,survey),'Open survey is independent of the global turn: '+state);
+ assert.equal(stageWorkLabel(paused,survey),'Этап открыт');
+ assert(!isStageWorkOpen(paused,{...survey,status:'locked'}));
+ assert(!isStageWorkOpen(paused,{...survey,status:'completed'}));
+ assert(!isStageWorkOpen({...paused,id:'another-game'},survey));
+ assert(!isStageWorkOpen(paused,stage(9)));
+}
+assert(governance.includes('if(!g.game||stage.stage_no===16)return;'), 'No unrelated document requests for final survey');
+assert(governance.includes("stage.stage_no===16&&tab==='work'&&<SystemDebriefLab g={g} readOnly={viewer}/>"),'Deep-linked final stage renders survey');
 (async()=>{
  const db=new PGlite();
  try {

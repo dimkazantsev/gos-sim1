@@ -88,7 +88,7 @@ export default function GovernanceStageWorkspace({g,stage,readOnly=false,initial
  const [formalSubjects,setFormalSubjects]=useState<string[]>([]);
  const documentSignature=docs.map(d=>d.id+':'+d.status_code).sort().join('|');
  const refreshFinalDocuments=useCallback(async()=>{
-  if(!g.game)return;
+  if(!g.game||stage.stage_no===16)return;
   const [readiness,subjects]=await Promise.all([
    supabase.rpc('get_stage_readiness',{p_game_id:g.game.id,p_stage_no:stage.stage_no}),
    supabase.rpc('get_formal_subjects',{p_game_id:g.game.id})
